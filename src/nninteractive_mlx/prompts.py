@@ -122,10 +122,18 @@ def _parse_mask_path(kind: MaskKind, raw_path: PathLike) -> MaskPrompt:
     return MaskPrompt(kind=kind, path=path)
 
 
+def checked_mask(mask: NDArray[np.generic]) -> NDArray[np.generic]:
+    """Reject non-real or nonfinite values before nonzero voxels become foreground."""
+    arr = np.asarray(mask)
+    if arr.dtype.kind not in "biuf" or (arr.dtype.kind == "f" and not np.isfinite(arr).all()):
+        raise InvalidInputError("Mask prompts must contain finite real values")
+    return arr
+
+
 def _parse_mask_array(
     kind: MaskKind, mask: NDArray[np.generic], shape: tuple[int, int, int]
 ) -> ArrayMaskPrompt:
-    arr = np.asarray(mask)
+    arr = checked_mask(mask)
     if arr.shape != shape:
         raise InvalidInputError(f"{kind}_mask shape {arr.shape} must match image shape {shape}")
     return ArrayMaskPrompt(kind=kind, mask=arr)

@@ -43,9 +43,13 @@ def _remap_key(key: str) -> str | None:
 
 def convert(output_dir: Path) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
-    ckpt_path = Path(hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/fold_0/checkpoint_final.pth"))
+    ckpt_path = Path(
+        hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/fold_0/checkpoint_final.pth")
+    )
     plans_path = Path(hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/plans.json"))
-    info_path = Path(hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/inference_session_class.json"))
+    info_path = Path(
+        hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/inference_session_class.json")
+    )
     lic_path = Path(hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/LICENSE"))
 
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
@@ -88,7 +92,8 @@ def convert(output_dir: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
-    print(f"Converted {len(tensors)} tensors to {out_file} ({out_file.stat().st_size / 1e6:.1f} MB)")
+    size_mb = out_file.stat().st_size / 1e6
+    print(f"Converted {len(tensors)} tensors to {out_file} ({size_mb:.1f} MB)")
 
 
 if __name__ == "__main__":

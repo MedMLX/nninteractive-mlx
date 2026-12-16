@@ -15,11 +15,12 @@ import numpy as np
 from medmlx_core.declarations import ModelDeclaration
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
+from medmlx_core.geometry import same_grid
 from medmlx_core.outputs import Artifact, artifact
 from medmlx_core.outputs import RunResult as _RunResult
 from medmlx_core.runtime import import_mlx
 from medmlx_core.timing import measure_stage
-from medmlx_core.volumes import Volume, read_volume, write_like
+from medmlx_core.volumes import StoredScalar, Volume, read_volume, write_like
 from medmlx_core.weights import model_folder, weights_revision
 from numpy.typing import NDArray
 
@@ -104,14 +105,15 @@ def _require_nifti_input(role: str, path: PathLike) -> Path:
 
 
 def _load_aligned_mask(
-    mask_file: Path, role: str, ref_vol: Volume[np.float32]
-) -> NDArray[np.float32]:
-    mask_vol = read_volume(mask_file, role=role, dtype=np.float32)
-    if mask_vol.data.shape != ref_vol.data.shape:
-        raise InvalidInputError(f"{role} must match image_path voxel shape")
-    if not np.allclose(mask_vol.affine, ref_vol.affine):
-        raise InvalidInputError(f"{role} must match image_path affine")
-    return mask_vol.data
+    mask_file: Path, role: str, ref_vol: Volume[StoredScalar]
+) -> NDArray[np.bool_]:
+    mask_vol = read_volume(mask_file, role=role, dtype=None)
+    if not same_grid(
+        mask_vol.data.shape, mask_vol.affine, ref_vol.data.shape, ref_vol.affine, atol_mm=1e-5
+    ):
+        raise InvalidInputError(f"{role} must match image_path voxel shape and affine")
+    # A nonzero float64 prompt can round to zero in float32.
+    return mask_vol.data != 0
 
 
 class NNInteractiveModel:
@@ -142,7 +144,7 @@ class NNInteractiveModel:
                 weights_file, do_autozoom=do_autozoom, precision=self._precision
             )
         self._active_image_key: _ImageKey | None = None
-        self._active_volume: Volume[np.float32] | None = None
+        self._active_volume: Volume[StoredScalar] | None = None
         self._active_image_path: Path | None = None
         self._prompt_count: int = 0
 
@@ -174,12 +176,12 @@ class NNInteractiveModel:
 
     def _prepare_image(
         self, image_path: PathLike
-    ) -> tuple[Path, _ImageKey, Volume[np.float32], bool]:
+    ) -> tuple[Path, _ImageKey, Volume[StoredScalar], bool]:
         image_file = _require_nifti_input("image_path", image_path)
         key = _image_key(image_file)
         if self._active_image_key == key and self._active_volume is not None:
             return image_file, key, self._active_volume, True
-        vol = read_volume(image_file, role="image_path", dtype=np.float32)
+        vol = read_volume(image_file, role="image_path", dtype=None)
         return image_file, key, vol, False
 
     def _activate_image(
@@ -187,7 +189,7 @@ class NNInteractiveModel:
         session: NNInteractiveSession,
         image_file: Path,
         key: _ImageKey,
-        vol: Volume[np.float32],
+        vol: Volume[StoredScalar],
         cached: bool,
         *,
         reset_if_cached: bool,
@@ -207,7 +209,7 @@ class NNInteractiveModel:
         self,
         items: list[SingleAdmittedPrompt],
         labels: list[int],
-        ref_vol: Volume[np.float32],
+        ref_vol: Volume[StoredScalar],
     ) -> list[_ResolvedItem]:
         resolved: list[_ResolvedItem] = []
         for item, lbl in zip(items, labels, strict=True):
@@ -252,7 +254,7 @@ class NNInteractiveModel:
         self,
         *,
         mask_xyz: NDArray[np.uint8],
-        vol: Volume[np.float32],
+        vol: Volume[StoredScalar],
         targets: dict[str, Path] | None,
         autozoom: bool,
         cached_image: bool,
