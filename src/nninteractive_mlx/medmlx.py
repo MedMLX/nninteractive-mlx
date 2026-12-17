@@ -7,13 +7,14 @@ the mask is written on the source grid with the source header.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import math
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 import numpy as np
-from medmlx_core.declarations import ModelDeclaration
+from medmlx_core.declarations import EstimateImage, ModelDeclaration
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.geometry import same_grid
@@ -46,6 +47,8 @@ MODEL: ModelDeclaration = {
     "label": "nnInteractive 3D interactive segmentation",
     "task": "segmentation",
     "run": "nninteractive_mlx.medmlx:run",
+    "validate_arguments": "nninteractive_mlx.medmlx:validate_arguments",
+    "estimate_peak_bytes": "nninteractive_mlx.medmlx:estimate_peak_bytes",
     "cohort": "nninteractive_mlx.medmlx:load_model",
     "peak_memory_gb": 6.17,
     "summary": (
@@ -111,10 +114,74 @@ def _image_key(path: Path) -> _ImageKey:
     return (resolved, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def _require_nifti_input(role: str, path: PathLike) -> Path:
-    file_path = input_file(role, path)
+def _check_nifti_suffix(role: str, path: object) -> None:
+    """Require a ``.nii`` or ``.nii.gz`` file name without touching the filesystem."""
+    if not isinstance(path, str | Path):
+        raise InvalidInputError(f"{role} must be a path")
+    file_path = Path(path)
     if not file_path.name.lower().endswith((".nii", ".nii.gz")):
         raise InvalidInputError(f"{role} must be a .nii or .nii.gz file: {file_path}")
+
+
+def _valid_3d_shape(shape: Sequence[int]) -> tuple[int, int, int] | None:
+    """Return a positive 3D shape tuple or ``None`` if invalid."""
+    if len(shape) != 3:
+        return None
+    dims = tuple(shape)
+    if any(type(dim) is not int or dim < 1 for dim in dims):
+        return None
+    return (dims[0], dims[1], dims[2])
+
+
+def validate_arguments(
+    *,
+    points_voxels: list[list[int]] | None = None,
+    point_labels: list[int] | None = None,
+    prompts: list[Prompt] | None = None,
+    initial_mask_path: PathLike | None = None,
+    do_autozoom: object = True,
+    precision: Precision = "source-fp32",
+    **_: object,
+) -> None:
+    """Check prompt structure before the worker loads the input image."""
+    parse_precision(precision)
+    if not isinstance(do_autozoom, bool):
+        raise InvalidInputError("do_autozoom must be true or false")
+    if initial_mask_path is not None:
+        _check_nifti_suffix("initial_mask_path", initial_mask_path)
+    admit_prompts(points_voxels, point_labels, prompts, None)
+
+
+def estimate_peak_bytes(
+    *,
+    arguments: Mapping[str, object],
+    images: Sequence[EstimateImage],
+    device: Mapping[str, object] | None = None,
+    reference_peak_bytes: int | None = None,
+) -> int | None:
+    """Estimate MLX peak bytes from the measured working set plus 3D volume buffers."""
+    _ = device
+    if (
+        reference_peak_bytes is None
+        or type(reference_peak_bytes) is not int
+        or reference_peak_bytes < 1
+    ):
+        return None
+    if arguments.get("weights_path") is not None:
+        return None
+    matching = [item for item in images if item["parameter"] == "image_path"]
+    if len(matching) != 1:
+        return None
+    shape = _valid_3d_shape(matching[0]["shape"])
+    if shape is None:
+        return None
+    # Session holds the normalized float32 volume and prompt/prediction working buffer.
+    return reference_peak_bytes + 2 * 4 * math.prod(shape)
+
+
+def _require_nifti_input(role: str, path: PathLike) -> Path:
+    file_path = input_file(role, path)
+    _check_nifti_suffix(role, file_path)
     return file_path
 
 
