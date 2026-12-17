@@ -8,8 +8,9 @@ the mask is written on the source grid with the source header.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 import numpy as np
 from medmlx_core.declarations import ModelDeclaration
@@ -34,7 +35,9 @@ from nninteractive_mlx.prompts import (
     admit_prompts,
     admit_single_prompt,
 )
-from nninteractive_mlx.session import NNInteractiveSession
+
+if TYPE_CHECKING:
+    from nninteractive_mlx.session import NNInteractiveSession
 
 WEIGHTS_FILE = "model.safetensors"
 
@@ -59,6 +62,17 @@ MODEL: ModelDeclaration = {
 
 type _ImageKey = tuple[Path, int, int, int, int, int]
 type _ResolvedItem = tuple[SingleAdmittedPrompt, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedRun:
+    image_file: Path
+    key: _ImageKey
+    vol: Volume[StoredScalar]
+    cached: bool
+    resolved: list[_ResolvedItem]
+    init_mask: NDArray[np.bool_] | None
+    targets: dict[str, Path]
 
 
 class Details(TypedDict):
@@ -116,6 +130,170 @@ def _load_aligned_mask(
     return mask_vol.data != 0
 
 
+def _resolve_items(
+    items: list[SingleAdmittedPrompt],
+    labels: list[int],
+    ref_vol: Volume[StoredScalar],
+) -> list[_ResolvedItem]:
+    resolved: list[_ResolvedItem] = []
+    for item, lbl in zip(items, labels, strict=True):
+        if isinstance(item, MaskPrompt):
+            mask = _load_aligned_mask(item.path, f"{item.kind}_path", ref_vol)
+            resolved.append((ArrayMaskPrompt(kind=item.kind, mask=mask), lbl))
+        else:
+            resolved.append((item, lbl))
+    return resolved
+
+
+def _prepare_run_inputs(
+    *,
+    image_path: PathLike,
+    output_dir: PathLike,
+    points_voxels: list[list[int]] | None,
+    point_labels: list[int] | None,
+    prompts: list[Prompt] | None,
+    initial_mask_path: PathLike | None,
+    overwrite: bool,
+    cached_image: tuple[_ImageKey, Volume[StoredScalar]] | None = None,
+) -> _PreparedRun:
+    init_file = (
+        _require_nifti_input("initial_mask_path", initial_mask_path)
+        if initial_mask_path is not None
+        else None
+    )
+    image_file = _require_nifti_input("image_path", image_path)
+    key = _image_key(image_file)
+    if cached_image is not None and cached_image[0] == key:
+        vol = cached_image[1]
+        cached = True
+    else:
+        vol = read_volume(image_file, role="image_path", dtype=None)
+        cached = False
+    shape_xyz = (vol.data.shape[0], vol.data.shape[1], vol.data.shape[2])
+    admitted, labels = admit_prompts(points_voxels, point_labels, prompts, shape_xyz)
+    mask_files = [item.path for item in admitted if isinstance(item, MaskPrompt)]
+    inputs = (
+        [image_file]
+        + ([init_file] if init_file is not None else [])
+        + mask_files
+    )
+    targets = output_targets(
+        output_dir, {"mask": "mask.nii.gz"}, overwrite=overwrite, inputs=inputs
+    )
+    init_mask = (
+        _load_aligned_mask(init_file, "initial_mask_path", vol)
+        if init_file is not None
+        else None
+    )
+    resolved = _resolve_items(list(admitted), labels, vol)
+    return _PreparedRun(
+        image_file=image_file,
+        key=key,
+        vol=vol,
+        cached=cached,
+        resolved=resolved,
+        init_mask=init_mask,
+        targets=targets,
+    )
+
+
+def _open_session(
+    *,
+    weights_path: PathLike | None,
+    do_autozoom: bool,
+    precision: Precision,
+) -> tuple[Path, str | None, NNInteractiveSession]:
+    if weights_path is None:
+        import_mlx()
+    folder = model_folder("nninteractive", weights_path)
+    revision = weights_revision(folder)
+    weights_file = folder / WEIGHTS_FILE
+    if not weights_file.is_file():
+        raise AssetNotReadyError(f"nnInteractive weights file is missing: {weights_file}")
+    with measure_stage("loading"):
+        from nninteractive_mlx.session import NNInteractiveSession
+
+        session = NNInteractiveSession(
+            weights_file, do_autozoom=do_autozoom, precision=precision
+        )
+    return folder, revision, session
+
+
+def _apply_resolved_items(
+    session: NNInteractiveSession,
+    items: list[_ResolvedItem],
+    *,
+    run_prediction: bool,
+) -> NDArray[np.uint8]:
+    for item, lbl in items:
+        include = lbl == 1
+        if isinstance(item, SliceBox):
+            session.add_bbox_interaction(
+                item, include_interaction=include, run_prediction=run_prediction
+            )
+        elif isinstance(item, ArrayMaskPrompt):
+            if item.kind == "scribble":
+                session.add_scribble_interaction(
+                    item.mask, include_interaction=include, run_prediction=run_prediction
+                )
+            else:
+                session.add_lasso_interaction(
+                    item.mask, include_interaction=include, run_prediction=run_prediction
+                )
+        else:
+            assert not isinstance(item, MaskPrompt)
+            session.add_point_interaction(
+                item, include_interaction=include, run_prediction=run_prediction
+            )
+    return session.prediction
+
+
+def _publish_mask(
+    *,
+    revision: str | None,
+    precision: Precision,
+    prompt_count: int,
+    mask_xyz: NDArray[np.uint8],
+    vol: Volume[StoredScalar],
+    targets: dict[str, Path] | None,
+    autozoom: bool,
+    cached_image: bool,
+) -> RunResult:
+    shape_xyz = [vol.data.shape[0], vol.data.shape[1], vol.data.shape[2]]
+    details: Details = {
+        "weights_revision": revision,
+        "backend": "metal",
+        "precision": precision,
+        "prompt_count": prompt_count,
+        "autozoom": autozoom,
+        "foreground_voxels": int(np.count_nonzero(mask_xyz)),
+        "shape": shape_xyz,
+        "cached_image": cached_image,
+    }
+    if targets is None:
+        return {"outputs": {}, "artifacts": {}, "details": details}
+
+    def _write_mask(path: Path) -> None:
+        write_like(path, mask_xyz, vol, dtype=np.uint8)
+
+    writes: dict[Path, Callable[[Path], None]] = {targets["mask"]: _write_mask}
+    artifacts: dict[str, Artifact] = {
+        "mask": artifact(
+            kind="label_map",
+            coordinate_space="image_physical",
+            grid_of="image_path",
+            labels=[{"value": 1, "name": "target"}],
+        )
+    }
+    with measure_stage("writing"):
+        publish(writes)
+    return {
+        "outputs": {role: path.as_posix() for role, path in targets.items()},
+        "artifacts": artifacts,
+        "details": details,
+    }
+
+
 class NNInteractiveModel:
     """Reusable stateful nnInteractive v1.0 model keeping ResEnc-L weights resident on Metal.
 
@@ -132,17 +310,10 @@ class NNInteractiveModel:
         precision: Precision = "source-fp32",
     ) -> None:
         self._precision: Precision = parse_precision(precision)
-        if weights_path is None:
-            import_mlx()
-        self._folder = model_folder("nninteractive", weights_path)
-        self._revision = weights_revision(self._folder)
-        weights_file = self._folder / WEIGHTS_FILE
-        if not weights_file.is_file():
-            raise AssetNotReadyError(f"nnInteractive weights file is missing: {weights_file}")
-        with measure_stage("loading"):
-            self._session: NNInteractiveSession | None = NNInteractiveSession(
-                weights_file, do_autozoom=do_autozoom, precision=self._precision
-            )
+        self._folder, self._revision, session = _open_session(
+            weights_path=weights_path, do_autozoom=do_autozoom, precision=self._precision
+        )
+        self._session: NNInteractiveSession | None = session
         self._active_image_key: _ImageKey | None = None
         self._active_volume: Volume[StoredScalar] | None = None
         self._active_image_path: Path | None = None
@@ -205,21 +376,6 @@ class NNInteractiveModel:
         self._active_image_path = image_file
         self._prompt_count = 0
 
-    def _resolve_items(
-        self,
-        items: list[SingleAdmittedPrompt],
-        labels: list[int],
-        ref_vol: Volume[StoredScalar],
-    ) -> list[_ResolvedItem]:
-        resolved: list[_ResolvedItem] = []
-        for item, lbl in zip(items, labels, strict=True):
-            if isinstance(item, MaskPrompt):
-                mask = _load_aligned_mask(item.path, f"{item.kind}_path", ref_vol)
-                resolved.append((ArrayMaskPrompt(kind=item.kind, mask=mask), lbl))
-            else:
-                resolved.append((item, lbl))
-        return resolved
-
     def _apply_items(
         self,
         session: NNInteractiveSession,
@@ -227,28 +383,9 @@ class NNInteractiveModel:
         *,
         run_prediction: bool,
     ) -> NDArray[np.uint8]:
-        for item, lbl in items:
-            include = lbl == 1
-            if isinstance(item, SliceBox):
-                session.add_bbox_interaction(
-                    item, include_interaction=include, run_prediction=run_prediction
-                )
-            elif isinstance(item, ArrayMaskPrompt):
-                if item.kind == "scribble":
-                    session.add_scribble_interaction(
-                        item.mask, include_interaction=include, run_prediction=run_prediction
-                    )
-                else:
-                    session.add_lasso_interaction(
-                        item.mask, include_interaction=include, run_prediction=run_prediction
-                    )
-            else:
-                assert not isinstance(item, MaskPrompt)
-                session.add_point_interaction(
-                    item, include_interaction=include, run_prediction=run_prediction
-                )
+        mask_xyz = _apply_resolved_items(session, items, run_prediction=run_prediction)
         self._prompt_count += len(items)
-        return session.prediction
+        return mask_xyz
 
     def _publish_mask(
         self,
@@ -259,39 +396,16 @@ class NNInteractiveModel:
         autozoom: bool,
         cached_image: bool,
     ) -> RunResult:
-        shape_xyz = [vol.data.shape[0], vol.data.shape[1], vol.data.shape[2]]
-        details: Details = {
-            "weights_revision": self._revision,
-            "backend": "metal",
-            "precision": self._precision,
-            "prompt_count": self._prompt_count,
-            "autozoom": autozoom,
-            "foreground_voxels": int(np.count_nonzero(mask_xyz)),
-            "shape": shape_xyz,
-            "cached_image": cached_image,
-        }
-        if targets is None:
-            return {"outputs": {}, "artifacts": {}, "details": details}
-
-        def _write_mask(path: Path) -> None:
-            write_like(path, mask_xyz, vol, dtype=np.uint8)
-
-        writes: dict[Path, Callable[[Path], None]] = {targets["mask"]: _write_mask}
-        artifacts: dict[str, Artifact] = {
-            "mask": artifact(
-                kind="label_map",
-                coordinate_space="image_physical",
-                grid_of="image_path",
-                labels=[{"value": 1, "name": "target"}],
-            )
-        }
-        with measure_stage("writing"):
-            publish(writes)
-        return {
-            "outputs": {role: path.as_posix() for role, path in targets.items()},
-            "artifacts": artifacts,
-            "details": details,
-        }
+        return _publish_mask(
+            revision=self._revision,
+            precision=self._precision,
+            prompt_count=self._prompt_count,
+            mask_xyz=mask_xyz,
+            vol=vol,
+            targets=targets,
+            autozoom=autozoom,
+            cached_image=cached_image,
+        )
 
     def set_image(
         self,
@@ -417,7 +531,7 @@ class NNInteractiveModel:
                 if output_dir is not None
                 else None
             )
-            resolved = self._resolve_items([admitted], [admitted_label], vol)
+            resolved = _resolve_items([admitted], [admitted_label], vol)
 
         prev_autozoom = session.do_autozoom
         if do_autozoom is not None:
@@ -474,7 +588,7 @@ class NNInteractiveModel:
                 overwrite=overwrite,
                 inputs=[image_file, *mask_files],
             )
-            resolved = self._resolve_items(list(admitted), labels, vol)
+            resolved = _resolve_items(list(admitted), labels, vol)
 
         prev_autozoom = session.do_autozoom
         if do_autozoom is not None:
@@ -514,53 +628,65 @@ class NNInteractiveModel:
         ``add_prompt`` / ``refine``) to accumulate prompts onto the previous segmentation.
         """
         session = self._require_session()
-        init_file = (
-            _require_nifti_input("initial_mask_path", initial_mask_path)
-            if initial_mask_path is not None
+        cached_image = (
+            (self._active_image_key, self._active_volume)
+            if self._active_image_key is not None and self._active_volume is not None
             else None
         )
-
         with measure_stage("preprocessing"):
-            image_file, key, vol, cached = self._prepare_image(image_path)
-            shape_xyz = (vol.data.shape[0], vol.data.shape[1], vol.data.shape[2])
-            admitted, labels = admit_prompts(points_voxels, point_labels, prompts, shape_xyz)
-            mask_files = [item.path for item in admitted if isinstance(item, MaskPrompt)]
-            inputs = (
-                [image_file]
-                + ([init_file] if init_file is not None else [])
-                + mask_files
+            prepared = _prepare_run_inputs(
+                image_path=image_path,
+                output_dir=output_dir,
+                points_voxels=points_voxels,
+                point_labels=point_labels,
+                prompts=prompts,
+                initial_mask_path=initial_mask_path,
+                overwrite=overwrite,
+                cached_image=cached_image,
             )
-            targets = output_targets(
-                output_dir, {"mask": "mask.nii.gz"}, overwrite=overwrite, inputs=inputs
-            )
-            init_mask = (
-                _load_aligned_mask(init_file, "initial_mask_path", vol)
-                if init_file is not None
-                else None
-            )
-            resolved = self._resolve_items(list(admitted), labels, vol)
+        return self._execute_prepared(
+            session,
+            prepared,
+            do_autozoom=do_autozoom,
+            reset_interactions=reset_interactions,
+        )
 
+    def _execute_prepared(
+        self,
+        session: NNInteractiveSession,
+        prepared: _PreparedRun,
+        *,
+        do_autozoom: bool | None,
+        reset_interactions: bool,
+    ) -> RunResult:
         prev_autozoom = session.do_autozoom
         if do_autozoom is not None:
             session.do_autozoom = do_autozoom
         try:
             with measure_stage("inference"):
                 self._activate_image(
-                    session, image_file, key, vol, cached, reset_if_cached=reset_interactions
+                    session,
+                    prepared.image_file,
+                    prepared.key,
+                    prepared.vol,
+                    prepared.cached,
+                    reset_if_cached=reset_interactions,
                 )
-                if init_mask is not None:
-                    session.add_initial_seg_interaction(init_mask, run_prediction=False)
+                if prepared.init_mask is not None:
+                    session.add_initial_seg_interaction(
+                        prepared.init_mask, run_prediction=False
+                    )
                     self._prompt_count = 0
-                mask_xyz = self._apply_items(session, resolved, run_prediction=True)
+                mask_xyz = self._apply_items(session, prepared.resolved, run_prediction=True)
         finally:
             session.do_autozoom = prev_autozoom
 
         return self._publish_mask(
             mask_xyz=mask_xyz,
-            vol=vol,
-            targets=targets,
+            vol=prepared.vol,
+            targets=prepared.targets,
             autozoom=prev_autozoom if do_autozoom is None else do_autozoom,
-            cached_image=cached,
+            cached_image=prepared.cached,
         )
 
     def close(self) -> None:
@@ -606,16 +732,39 @@ def run(
     overwrite: bool = False,
 ) -> RunResult:
     """Segment a 3D NIfTI scan interactively on Metal using point/box/scribble/lasso prompts."""
-    with load_model(
-        weights_path=weights_path, do_autozoom=do_autozoom, precision=precision
-    ) as model:
-        return model.run(
+    parsed_precision = parse_precision(precision)
+    with measure_stage("preprocessing"):
+        prepared = _prepare_run_inputs(
             image_path=image_path,
             output_dir=output_dir,
             points_voxels=points_voxels,
             point_labels=point_labels,
             prompts=prompts,
             initial_mask_path=initial_mask_path,
-            do_autozoom=do_autozoom,
             overwrite=overwrite,
         )
+    _, revision, session = _open_session(
+        weights_path=weights_path, do_autozoom=do_autozoom, precision=parsed_precision
+    )
+    try:
+        with measure_stage("inference"):
+            session.set_image(prepared.vol.data)
+            if prepared.init_mask is not None:
+                session.add_initial_seg_interaction(
+                    prepared.init_mask, run_prediction=False
+                )
+            mask_xyz = _apply_resolved_items(
+                session, prepared.resolved, run_prediction=True
+            )
+        return _publish_mask(
+            revision=revision,
+            precision=parsed_precision,
+            prompt_count=len(prepared.resolved),
+            mask_xyz=mask_xyz,
+            vol=prepared.vol,
+            targets=prepared.targets,
+            autozoom=do_autozoom,
+            cached_image=False,
+        )
+    finally:
+        session.close()

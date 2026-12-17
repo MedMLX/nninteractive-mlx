@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import mlx.nn as nn
@@ -220,4 +222,71 @@ def test_runner_requires_weights(tmp_path: Path) -> None:
             points_voxels=[[4, 4, 4]],
             point_labels=[1],
             weights_path=tmp_path,
+        )
+
+
+def test_discovery_import_defers_mlx() -> None:
+    """Importing the MedMLX plugin declaration never imports MLX or initializes Metal."""
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, nninteractive_mlx, nninteractive_mlx.medmlx as m; "
+            "assert m.MODEL['id'] == 'nninteractive'; "
+            "assert 'mlx' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+
+def test_run_validates_inputs_before_weight_lookup(tmp_path: Path) -> None:
+    """One-shot run() rejects bad inputs before it looks for weights."""
+    absent_weights = tmp_path / "no_weights"
+
+    scan = tmp_path / "scan.nii.gz"
+    write_volume(
+        scan, np.ones((8, 8, 8), dtype=np.float32), np.eye(4, dtype=np.float64), dtype=np.float32
+    )
+    bad_mask = tmp_path / "bad_mask.nii.gz"
+    write_volume(
+        bad_mask, np.zeros((4, 4, 4), dtype=np.uint8), np.eye(4, dtype=np.float64), dtype=np.uint8
+    )
+    existing_out = tmp_path / "existing_out"
+    existing_out.mkdir()
+    (existing_out / "mask.nii.gz").touch()
+
+    with pytest.raises(InvalidInputError, match="image_path"):
+        run(
+            image_path=tmp_path / "missing.nii.gz",
+            output_dir=tmp_path / "out_missing",
+            points_voxels=[[0, 0, 0]],
+            point_labels=[1],
+            weights_path=absent_weights,
+        )
+    with pytest.raises(InvalidInputError, match=r"prompts|nonempty"):
+        run(
+            image_path=scan,
+            output_dir=tmp_path / "out_prompts",
+            prompts=[],
+            weights_path=absent_weights,
+        )
+    with pytest.raises(InvalidInputError, match="initial_mask_path"):
+        run(
+            image_path=scan,
+            output_dir=tmp_path / "out_mask",
+            points_voxels=[[4, 4, 4]],
+            point_labels=[1],
+            initial_mask_path=bad_mask,
+            weights_path=absent_weights,
+        )
+    with pytest.raises(InvalidInputError, match="overwrite"):
+        run(
+            image_path=scan,
+            output_dir=existing_out,
+            points_voxels=[[4, 4, 4]],
+            point_labels=[1],
+            weights_path=absent_weights,
         )
