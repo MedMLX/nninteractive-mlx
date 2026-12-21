@@ -16,7 +16,7 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 
 <sub>Contrast-enhanced CT from <a href="https://doi.org/10.7937/TCIA.5FNA-0924">HCC-TACE-Seg</a> case HCC_063 (The Cancer Imaging Archive, CC BY 4.0). One click on the liver and one box around the tumor, on the same slice, each segmented in its own run. The 3D view smooths the mask surfaces.</sub>
 
-[Model guide](https://medmlx.org/models/nninteractive-mlx/) · [Weights](https://huggingface.co/MedMLX/nninteractive-mlx) · [Original model](https://github.com/MIC-DKFZ/nnInteractive)
+[Model guide](https://medmlx.org/models/nninteractive-mlx/) · [Get started with MedMLX](https://medmlx.org/get-started/) · [Weights](https://huggingface.co/MedMLX/nninteractive-mlx) · [Original model](https://github.com/MIC-DKFZ/nnInteractive)
 
 </div>
 
