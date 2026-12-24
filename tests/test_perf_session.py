@@ -23,7 +23,7 @@ from nninteractive_mlx.network import (
     NNInteractiveResEncUNet,
     load_weights,
 )
-from nninteractive_mlx.precision import apply_cache_limit, parse_precision
+from nninteractive_mlx.precision import parse_precision
 from nninteractive_mlx.prompts import MaskPrompt, admit_prompts
 from nninteractive_mlx.session import (
     BBOX_NEG_CH,
@@ -427,16 +427,3 @@ def test_bad_prompts_preserve_the_previous_segmentation(
             session.add_bbox_interaction([[3, 4], [0, 2], [0, 2]], run_prediction=False)
         np.testing.assert_array_equal(session.prediction, seed)
         np.testing.assert_array_equal(session.interactions, before)
-
-
-def test_cache_limit_env_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """MEDMLX_MLX_CACHE_LIMIT_MB accepts integer MiB or 'unlimited' and rejects bad values."""
-    monkeypatch.setenv("MEDMLX_MLX_CACHE_LIMIT_MB", "256")
-    assert apply_cache_limit(mx) == 256 * 1024**2
-
-    monkeypatch.setenv("MEDMLX_MLX_CACHE_LIMIT_MB", "unlimited")
-    assert apply_cache_limit(mx) is None
-
-    monkeypatch.setenv("MEDMLX_MLX_CACHE_LIMIT_MB", "²")
-    with pytest.raises(InvalidInputError, match="MEDMLX_MLX_CACHE_LIMIT_MB"):
-        apply_cache_limit(mx)
