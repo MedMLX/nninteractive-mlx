@@ -798,7 +798,13 @@ def run(
     precision: Precision = "source-fp32",
     overwrite: bool = False,
 ) -> RunResult:
-    """Segment a 3D NIfTI scan interactively on Metal using point/box/scribble/lasso prompts."""
+    """Segment a 3D NIfTI scan interactively on Metal using point/box/scribble/lasso prompts.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 scan (``.nii`` or ``.nii.gz``).
+        initial_mask_path: Mask to start from, in the same file types and on
+            ``image_path``'s voxel grid; nonzero voxels are the object.
+    """
     parsed_precision = parse_precision(precision)
     with measure_stage("preprocessing"):
         prepared = _prepare_run_inputs(
