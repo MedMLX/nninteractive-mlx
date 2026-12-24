@@ -392,11 +392,6 @@ class NNInteractiveModel:
         return self._precision
 
     @property
-    def active_image_path(self) -> Path | None:
-        """Path of the currently cached NIfTI volume, or ``None``."""
-        return self._active_image_path
-
-    @property
     def prompt_count(self) -> int:
         """Number of prompts accumulated on the active image since the last reset."""
         return self._prompt_count
