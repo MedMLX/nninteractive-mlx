@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nninteractive-mlx"
-version = "0.1.0"
+version = "0.2.0"
 description = "Promptable 3D interactive medical image segmentation with nnInteractive in native MLX on Apple Silicon"
 readme = "README.md"
 license = "Apache-2.0"
@@ -43,7 +43,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://medmlx.org"
-Documentation = "https://github.com/MedMLX/nninteractive-mlx/blob/v0.1.0/README.md"
+Documentation = "https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/README.md"
 Repository = "https://github.com/MedMLX/nninteractive-mlx"
 Issues = "https://github.com/MedMLX/nninteractive-mlx/issues"
 Weights = "https://huggingface.co/MedMLX/nninteractive-mlx"

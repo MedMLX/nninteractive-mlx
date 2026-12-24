@@ -174,18 +174,17 @@ wheels = [
 
 [[package]]
 name = "medmlx-core"
-version = "0.3.8"
+version = "0.3.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "httpx" },
     { name = "huggingface-hub" },
     { name = "mlx" },
     { name = "numpy" },
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/11/bc/26a6cc863b22ca8b0688e9b2c2a36856866d5b8a2b2f5b22ecb669cb4748/medmlx_core-0.3.8.tar.gz", hash = "sha256:af9d97783ffee8c24b550433a0a1f450d830dbc457d5caedd40100f62cb0175e", size = 179635, upload-time = "2026-12-15T17:03:50.305Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b6/cb/e65022d5aa540a4077536efe022738b8794188ca74be213763ed2df3399d/medmlx_core-0.3.11.tar.gz", hash = "sha256:3a387085f4b1d393d6a4255079e1ca8063eb0cc70ffa3b042cce364e1fd13df9", size = 187647, upload-time = "2026-12-24T20:28:28.147Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/77/eb2057ad451de3b97a9181d8c98431d98f68d3c9d69a40d5828b083c86b3/medmlx_core-0.3.8-py3-none-any.whl", hash = "sha256:ee65ea1d610f09ce742d24eb95972b3fc490b384bbb99df4c7de2e1cab42d3d2", size = 203866, upload-time = "2026-12-15T17:03:49.27Z" },
+    { url = "https://files.pythonhosted.org/packages/09/4a/5fb0b99bedc75fad4ba47de8a65ba2ec9190430ce5d5a846034d0de446b7/medmlx_core-0.3.11-py3-none-any.whl", hash = "sha256:4bced7258d849f32172ef3a361b0d1755f672df162e4ce972a41fb133f195863", size = 212706, upload-time = "2026-12-24T20:28:27.158Z" },
 ]
 
 [package.optional-dependencies]
@@ -263,7 +262,7 @@ wheels = [
 
 [[package]]
 name = "nninteractive-mlx"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "medmlx-core", extra = ["nifti"] },
