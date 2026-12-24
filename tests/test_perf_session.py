@@ -11,7 +11,7 @@ import pytest
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.outputs import validate_outputs
 from medmlx_core.runtime import import_mlx
-from medmlx_core.volumes import write_volume
+from medmlx_core.volumes import StoredScalar, write_volume
 from mlx.utils import tree_flatten
 
 import nninteractive_mlx.network as net_mod
@@ -243,6 +243,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
     scribble_file = tmp_path / "scribble.nii.gz"
     lasso_file = tmp_path / "lasso.nii.gz"
     affine = np.eye(4, dtype=np.float64)
+    affine[0, 3] = 1024.0
     shape = (12, 12, 12)
     rng = np.random.default_rng(99)
     write_volume(
@@ -262,7 +263,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
     orig_set_image = NNInteractiveSession.set_image
 
     def _counting_set_image(
-        self: NNInteractiveSession, image: np.ndarray[tuple[int, ...], np.dtype[np.float32]]
+        self: NNInteractiveSession, image: np.ndarray[tuple[int, ...], np.dtype[StoredScalar]]
     ) -> None:
         nonlocal set_image_calls
         set_image_calls += 1
@@ -325,6 +326,11 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         # 6. Invalid prompt fails cleanly without corrupting session state.
         with pytest.raises(InvalidInputError):
             model.add_prompt(point=[99, 0, 0], label=1)
+        shifted = affine.copy()
+        shifted[0, 3] += 0.0078125
+        write_volume(scribble_file, scribble, shifted, dtype=np.uint8)
+        with pytest.raises(InvalidInputError, match="affine"):
+            model.add_prompt(scribble_path=scribble_file, run_prediction=False)
         assert model.prompt_count == 5
 
         # 7. reset() wipes prompts in-place while keeping normalized volume cached.
@@ -357,6 +363,70 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         validate_outputs(r6)
         assert set_image_calls == 2
         assert r6["details"]["cached_image"] is False
+
+
+def test_scan_normalization_preserves_extreme_contrast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The image channel must carry sample z-scores even when FP32 squares lose range."""
+    def load(_path: Path, *, precision: str) -> NNInteractiveResEncUNet:
+        return NNInteractiveResEncUNet()
+
+    threshold = 0.5
+
+    def positive_contrast(self: NNInteractiveSession, patch: array) -> array:
+        return (patch[0, ..., 0] > threshold).astype(mx.float32)
+
+    monkeypatch.setattr(session_mod, "load_weights", load)
+    monkeypatch.setattr(NNInteractiveSession, "_run_network_binary", positive_contrast)
+    with NNInteractiveSession(tmp_path / "model.safetensors", do_autozoom=False) as session:
+        for scale in (1e20, 1e-28, float(np.finfo(np.float32).max)):
+            image = np.array([[[-scale, scale]]], dtype=np.float32)
+            session.set_image(image)
+            session.add_point_interaction([0, 0, 1])
+            np.testing.assert_array_equal(session.prediction, [[[0, 1]]])
+        # Two adjacent float32 levels have distinct z-scores despite the large offset.
+        session.set_image(np.array([[[16777203, 16777204, 16777204]]], dtype=np.float32))
+        session.add_point_interaction([0, 0, 1])
+        np.testing.assert_array_equal(session.prediction, [[[0, 1, 1]]])
+        session.set_image(np.array([[[16777216, 16777217]]], dtype=np.int32))
+        session.add_point_interaction([0, 0, 1])
+        np.testing.assert_array_equal(session.prediction, [[[0, 1]]])
+        # Summing in FP32 drops the 2 and reverses the last voxel's sign.
+        threshold = 0.0
+        session.set_image(np.array([[[2**26, 2, -(2**26), 0.5]]], dtype=np.float32))
+        session.add_point_interaction([0, 0, 1])
+        np.testing.assert_array_equal(session.prediction, [[[1, 1, 0, 0]]])
+        # A constant crop has zero contrast even if summing its values rounds the mean.
+        session.set_image(np.full((2, 3, 5), 0.1, dtype=np.float32))
+        session.add_point_interaction([1, 1, 1])
+        assert not session.prediction.any()
+
+
+def test_bad_prompts_preserve_the_previous_segmentation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bad prompt must not become foreground, change intensity or reset the mask."""
+    def load(_path: Path, *, precision: str) -> NNInteractiveResEncUNet:
+        return NNInteractiveResEncUNet()
+
+    monkeypatch.setattr(session_mod, "load_weights", load)
+    with NNInteractiveSession(tmp_path / "model.safetensors") as session:
+        image = np.arange(60, dtype=np.float32).reshape(3, 4, 5)
+        session.set_image(image)
+        seed = image == 1
+        session.add_initial_seg_interaction(seed)
+        before = session.interactions.copy()
+        invalid = seed.astype(np.float32)
+        invalid[2, 3, 4] = np.nan
+        with pytest.raises(InvalidInputError):
+            session.add_initial_seg_interaction(invalid)
+        with pytest.raises(InvalidInputError):
+            session.add_scribble_interaction(invalid, run_prediction=False)
+        with pytest.raises(InvalidInputError):
+            session.add_bbox_interaction([[3, 4], [0, 2], [0, 2]], run_prediction=False)
+        np.testing.assert_array_equal(session.prediction, seed)
+        np.testing.assert_array_equal(session.interactions, before)
 
 
 def test_cache_limit_env_parsing(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.runtime import import_mlx
+from medmlx_core.volumes import StoredScalar
 from numpy.typing import NDArray
 
 from nninteractive_mlx.network import PATCH_SIZE, NNInteractiveResEncUNet, load_weights
@@ -29,6 +30,7 @@ from nninteractive_mlx.ops import (
     trilinear_resize_crop,
 )
 from nninteractive_mlx.precision import Precision, parse_precision
+from nninteractive_mlx.prompts import checked_mask
 
 if TYPE_CHECKING:
     from mlx.core import array
@@ -71,6 +73,46 @@ def _bbox_to_slices(bbox: list[list[int]]) -> tuple[slice, slice, slice]:
         slice(bbox[1][0], bbox[1][1]),
         slice(bbox[2][0], bbox[2][1]),
     )
+
+
+def _normalized_image(image: NDArray[StoredScalar]) -> NDArray[np.float32]:
+    """Normalize on the nonzero crop, retaining the caller's full grid and array."""
+    nz = nonzero_bbox(image)
+    if nz is None:
+        raise InvalidInputError("Input image is entirely zero")
+    region = _bbox_to_slices(nz)
+    crop = image[region]
+    lo, hi = crop.min(), crop.max()
+    peak = max(abs(float(lo)), abs(float(hi)))
+    limits = np.finfo(np.float32)
+    if peak > float(limits.max):
+        raise InvalidInputError("Input image exceeds the float32 range")
+    if lo == hi:
+        # A constant crop uses a divisor of one, including for a single voxel.
+        return np.subtract(image, lo, dtype=np.float64).astype(np.float32)
+
+    # The source applies FP32 mean and sample deviation to its FP32 grid.
+    # Accumulate in double precision so cancellation and squaring retain contrast.
+    if np.can_cast(image.dtype, np.float32) and lo <= 0 <= hi and peak <= float(limits.max) / 2:
+        arr = np.array(image, dtype=np.float32, copy=True)
+        sample = arr[region]
+        std = sample.std(dtype=np.float64, ddof=1)
+        if std >= float(limits.tiny):
+            arr -= np.float32(sample.mean(dtype=np.float64))
+            arr /= np.float32(std)
+            return arr
+
+    # Remove large offsets before averaging. Shift narrow integer ranges
+    # before conversion, since adjacent int64 values can round to one float.
+    wide = np.subtract(image, lo, dtype=np.float64)
+    sample64 = wide[region]
+    if image.dtype.kind in "iu" and int(hi) - int(lo) <= np.iinfo(image.dtype.str).max:
+        sample64[:] = crop - lo
+    wide /= sample64.max()
+    mean64, std64 = sample64.mean(), sample64.std(ddof=1)
+    wide -= mean64
+    wide /= std64
+    return wide.astype(np.float32)
 
 
 def _union_bboxes(
@@ -187,13 +229,15 @@ class NNInteractiveSession:
             raise RuntimeError("Call set_image() before accessing interactions")
         return self._interactions
 
-    def set_image(self, image: NDArray[np.floating] | NDArray[np.integer]) -> None:
+    def set_image(self, image: NDArray[StoredScalar]) -> None:
         """Normalize a 3D volume (or 4D with one leading channel) and reset prompts.
 
         The array keeps its axis order; prompts and ``prediction`` index the same axes. The
         z-score uses the mean and sample standard deviation of the bounding box of nonzero voxels.
         """
-        arr = np.asarray(image, dtype=np.float32)
+        if image.dtype.kind not in "iuf":
+            raise InvalidInputError("Input image must contain real numeric values")
+        arr = np.asarray(image)
         if arr.ndim == 4:
             if arr.shape[0] != 1:
                 raise InvalidInputError(f"Expected single-channel 4D image, got shape {arr.shape}")
@@ -203,19 +247,7 @@ class NNInteractiveSession:
         if not np.all(np.isfinite(arr)):
             raise InvalidInputError("Input image contains NaN or Inf values")
 
-        arr = np.array(arr, dtype=np.float32, copy=True)
-        nz = nonzero_bbox(arr)
-        if nz is None:
-            raise InvalidInputError("Input image is entirely zero")
-        crop = arr[_bbox_to_slices(nz)]
-        mean = float(crop.mean())
-        std = float(crop.std(ddof=1)) if crop.size > 1 else 0.0
-        if std == 0.0:
-            std = 1.0
-        arr -= mean
-        arr /= std
-
-        self._image = arr
+        self._image = _normalized_image(arr)
         shape = (arr.shape[0], arr.shape[1], arr.shape[2])
         self._interactions = np.zeros((NUM_INTERACTION_CHANNELS, *shape), dtype=np.float16)
         self._target = np.zeros(shape, dtype=np.uint8)
@@ -326,16 +358,9 @@ class NNInteractiveSession:
             )
 
         shape = (img.shape[0], img.shape[1], img.shape[2])
-        clipped: list[list[int]] = []
-        for dim, (lo, hi) in enumerate(bbox_coords):
-            s0 = max(0, round(lo))
-            s1 = min(shape[dim], round(hi))
-            if s1 <= s0:
-                if s0 == 0:
-                    s1 = min(1, shape[dim])
-                else:
-                    s0 = max(0, s0 - 1)
-            clipped.append([s0, s1])
+        clipped = _clip_bbox([[round(lo), round(hi)] for lo, hi in bbox_coords], shape)
+        if clipped is None:
+            raise InvalidInputError(f"Bounding box lies outside image shape {shape}")
 
         center, zoom = _patch_zoom(clipped)
         self._queued_centers.append(center)
@@ -363,7 +388,7 @@ class NNInteractiveSession:
         intensity rises and, if asked, any patch queued earlier is predicted.
         """
         _, img, inter, target = self._require_ready()
-        arr = np.asarray(mask)
+        arr = checked_mask(mask)
         if arr.shape != img.shape:
             raise InvalidInputError(f"Mask shape {arr.shape} must match image shape {img.shape}")
         nz = nonzero_bbox(arr)
@@ -413,7 +438,7 @@ class NNInteractiveSession:
     ) -> NDArray[np.uint8] | None:
         """Reset prompts and seed the previous segmentation with ``initial_seg`` (nonzero = 1)."""
         _, img, inter, target = self._require_ready()
-        arr = (np.asarray(initial_seg) != 0).astype(np.uint8)
+        arr = (checked_mask(initial_seg) != 0).astype(np.uint8)
         if arr.shape != img.shape:
             raise InvalidInputError(
                 f"Initial seg shape {arr.shape} must match image shape {img.shape}"

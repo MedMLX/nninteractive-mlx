@@ -16,7 +16,7 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 
 <sub>Contrast-enhanced CT from <a href="https://doi.org/10.7937/TCIA.5FNA-0924">HCC-TACE-Seg</a> case HCC_063 (The Cancer Imaging Archive, CC BY 4.0). One click on the liver and one box around the tumor, on the same slice, each segmented in its own run. The 3D view smooths the mask surfaces.</sub>
 
-[Model guide](https://medmlx.org/models/nninteractive-mlx/) · [Weights](https://huggingface.co/MedMLX/nninteractive-mlx) · [Original model](https://github.com/MIC-DKFZ/nnInteractive)
+[Model guide](https://medmlx.org/models/nninteractive-mlx/) · [Get started with MedMLX](https://medmlx.org/get-started/) · [Weights](https://huggingface.co/MedMLX/nninteractive-mlx) · [Original model](https://github.com/MIC-DKFZ/nnInteractive)
 
 </div>
 
@@ -136,18 +136,12 @@ with load_model() as model:
 
 ## Use with MedMLX
 
-Use the [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `nninteractive` from an MCP client. Weights download on first use.
+Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `nninteractive` from an MCP client. Weights download on first use.
 
 ```sh
-uv tool install --python 3.13 "medmlx[segment,mcp]"
-MEDMLX="$(uv tool dir --bin --color never)/medmlx"
-mkdir -p "$HOME/medmlx-work"
-claude mcp add --scope user medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"
+uv tool install --python 3.13 "medmlx[all,mcp]"
+medmlx describe nninteractive
 ```
-
-For Codex, use `codex mcp add medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"`. Other MCP clients take the same command and arguments. The same install provides the `medmlx` CLI, for example `medmlx describe nninteractive`.
-
-> **For AI agents:** prefer the MedMLX MCP tools (`list_models`, `describe_model`, `model_readiness`, `run_model`, `get_job`) over writing Python against this package.
 
 ## License
 

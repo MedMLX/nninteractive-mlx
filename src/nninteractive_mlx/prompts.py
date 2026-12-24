@@ -75,12 +75,13 @@ def _validate_label(label: object) -> int:
     return label
 
 
-def _parse_point(values: list[int], shape: tuple[int, int, int]) -> Point:
+def _parse_point(values: list[int], shape: tuple[int, int, int] | None) -> Point:
     if (
         type(values) is not list
         or len(values) != 3
         or any(
-            type(v) is not int or not 0 <= v < size for v, size in zip(values, shape, strict=True)
+            type(v) is not int or v < 0 or (shape is not None and v >= shape[i])
+            for i, v in enumerate(values)
         )
     ):
         raise InvalidInputError(
@@ -89,7 +90,7 @@ def _parse_point(values: list[int], shape: tuple[int, int, int]) -> Point:
     return values[0], values[1], values[2]
 
 
-def _parse_box(bounds: list[list[int]], shape: tuple[int, int, int]) -> SliceBox:
+def _parse_box(bounds: list[list[int]], shape: tuple[int, int, int] | None) -> SliceBox:
     if (
         type(bounds) is not list
         or len(bounds) != 3
@@ -97,8 +98,9 @@ def _parse_box(bounds: list[list[int]], shape: tuple[int, int, int]) -> SliceBox
             type(pair) is not list
             or len(pair) != 2
             or any(type(v) is not int for v in pair)
-            or not 0 <= pair[0] < pair[1] <= size
-            for pair, size in zip(bounds, shape, strict=True)
+            or not 0 <= pair[0] < pair[1]
+            or (shape is not None and pair[1] > shape[i])
+            for i, pair in enumerate(bounds)
         )
     ):
         raise InvalidInputError(
@@ -112,20 +114,30 @@ def _parse_box(bounds: list[list[int]], shape: tuple[int, int, int]) -> SliceBox
     return SliceBox((x[0], x[1]), (y[0], y[1]), (z[0], z[1]))
 
 
-def _parse_mask_path(kind: MaskKind, raw_path: PathLike) -> MaskPrompt:
+def _parse_mask_path(kind: MaskKind, raw_path: PathLike, *, resolve: bool = True) -> MaskPrompt:
     field = f"{kind}_path"
     if not isinstance(cast(object, raw_path), str | Path):
         raise InvalidInputError(f"{field} must be a path to a .nii or .nii.gz mask")
-    path = input_file(field, raw_path)
+    if "\x00" in str(raw_path):
+        raise InvalidInputError(f"{field} contains a null character")
+    path = input_file(field, raw_path) if resolve else Path(raw_path)
     if not path.name.lower().endswith((".nii", ".nii.gz")):
         raise InvalidInputError(f"{field} must be a .nii or .nii.gz file: {path}")
     return MaskPrompt(kind=kind, path=path)
 
 
+def checked_mask(mask: NDArray[np.generic]) -> NDArray[np.generic]:
+    """Reject non-real or nonfinite values before nonzero voxels become foreground."""
+    arr = np.asarray(mask)
+    if arr.dtype.kind not in "biuf" or (arr.dtype.kind == "f" and not np.isfinite(arr).all()):
+        raise InvalidInputError("Mask prompts must contain finite real values")
+    return arr
+
+
 def _parse_mask_array(
     kind: MaskKind, mask: NDArray[np.generic], shape: tuple[int, int, int]
 ) -> ArrayMaskPrompt:
-    arr = np.asarray(mask)
+    arr = checked_mask(mask)
     if arr.shape != shape:
         raise InvalidInputError(f"{kind}_mask shape {arr.shape} must match image shape {shape}")
     return ArrayMaskPrompt(kind=kind, mask=arr)
@@ -171,9 +183,9 @@ def admit_prompts(
     points: list[list[int]] | None,
     labels: list[int] | None,
     prompts: list[Prompt] | None,
-    shape: tuple[int, int, int],
+    shape: tuple[int, int, int] | None,
 ) -> tuple[list[AdmittedPrompt], list[int]]:
-    """Validate and normalize point, box, scribble, and/or lasso prompts on the voxel grid."""
+    """Validate ordered prompts. A missing grid defers file access and upper bounds to run time."""
     if prompts is None:
         if type(points) is not list or not points or type(labels) is not list:
             raise InvalidInputError("points_voxels and point_labels must be nonempty lists")
@@ -200,9 +212,13 @@ def admit_prompts(
         elif "box" in item and keys == {"box", "label"}:
             admitted.append(_parse_box(item["box"], shape))
         elif "scribble_path" in item and keys == {"scribble_path", "label"}:
-            admitted.append(_parse_mask_path("scribble", item["scribble_path"]))
+            admitted.append(
+                _parse_mask_path("scribble", item["scribble_path"], resolve=shape is not None)
+            )
         elif "lasso_path" in item and keys == {"lasso_path", "label"}:
-            admitted.append(_parse_mask_path("lasso", item["lasso_path"]))
+            admitted.append(
+                _parse_mask_path("lasso", item["lasso_path"], resolve=shape is not None)
+            )
         else:
             raise InvalidInputError(
                 "Each prompt must contain one point, box, scribble_path, or lasso_path "
