@@ -1,4 +1,4 @@
-"""Convert DKFZ nnInteractive v1.0 PyTorch checkpoint to deduplicated MLX SafeTensors."""
+"""Convert the DKFZ nnInteractive v2.0 PyTorch checkpoint to deduplicated MLX SafeTensors."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from huggingface_hub import hf_hub_download
 from safetensors.numpy import save_file
 
 UPSTREAM_REPO = "nnInteractive/nnInteractive"
-UPSTREAM_PREFIX = "nnInteractive_v1.0"
+UPSTREAM_PREFIX = "nnInteractive_v2.0"
+UPSTREAM_REVISION = "363751c68475583a239472aa9fbcf1dc3e8b2ff7"
 
 
 def _remap_key(key: str) -> str | None:
@@ -41,16 +42,18 @@ def _remap_key(key: str) -> str | None:
     raise ValueError(f"Unrecognized nnInteractive weight key: {key}")
 
 
+def _upstream_file(name: str) -> Path:
+    return Path(
+        hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/{name}", revision=UPSTREAM_REVISION)
+    )
+
+
 def convert(output_dir: Path) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
-    ckpt_path = Path(
-        hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/fold_0/checkpoint_final.pth")
-    )
-    plans_path = Path(hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/plans.json"))
-    info_path = Path(
-        hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/inference_session_class.json")
-    )
-    lic_path = Path(hf_hub_download(UPSTREAM_REPO, f"{UPSTREAM_PREFIX}/LICENSE"))
+    ckpt_path = _upstream_file("fold_0/checkpoint_final.pth")
+    plans_path = _upstream_file("plans.json")
+    info_path = _upstream_file("inference_info.json")
+    lic_path = _upstream_file("LICENSE")
 
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     sd: dict[str, torch.Tensor] = ckpt["network_weights"]
@@ -70,16 +73,17 @@ def convert(output_dir: Path) -> None:
         tensors[mapped] = np.ascontiguousarray(arr)
 
     out_file = output_dir / "model.safetensors"
-    save_file(tensors, str(out_file))
+    # v1.0 has the same tensor shapes but other prompt channels, so the loader checks this label.
+    save_file(tensors, str(out_file), metadata={"checkpoint": UPSTREAM_PREFIX})
     shutil.copy2(plans_path, output_dir / "plans.json")
-    shutil.copy2(info_path, output_dir / "inference_session_class.json")
+    shutil.copy2(info_path, output_dir / "inference_info.json")
     shutil.copy2(lic_path, output_dir / "LICENSE")
     (output_dir / "config.json").write_text(
         json.dumps(
             {
                 "architectures": ["NNInteractiveResEncUNet"],
                 "model_type": "nninteractive",
-                "version": "1.0",
+                "version": "2.0",
                 "patch_size": [192, 192, 192],
                 "in_channels": 8,
                 "num_classes": 2,

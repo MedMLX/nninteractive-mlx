@@ -1,10 +1,10 @@
-"""Pure-MLX ResidualEncoderUNet (ResEnc-L) backbone for nnInteractive v1.0."""
+"""Pure-MLX ResidualEncoderUNet (ResEnc-L) backbone for nnInteractive v2.0."""
 
 from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import mlx.nn as nn
 from medmlx_core.errors import AssetNotReadyError
@@ -32,6 +32,7 @@ N_BLOCKS_PER_STAGE: tuple[int, ...] = (1, 3, 4, 6, 6, 6)
 PATCH_SIZE: tuple[int, int, int] = (192, 192, 192)
 IN_CHANNELS = 8
 NUM_CLASSES = 2
+CHECKPOINT = "nnInteractive_v2.0"
 
 _APPLY_THREADS = 256
 # Split huge decoder skip concatenations (e.g. 192^3 x 64) into two half-width convs + residual
@@ -489,9 +490,9 @@ def fast_up2x(layer: nn.ConvTranspose3d, x: array) -> array:
 
 
 class NNInteractiveResEncUNet(nn.Module):
-    """ResEnc-L 6-stage 3D U-Net (8 input channels -> 2 binary logits) for nnInteractive v1.0."""
+    """ResEnc-L 6-stage 3D U-Net (8 input channels -> 2 binary logits) for nnInteractive v2.0."""
 
-    def __init__(self, *, precision: Precision = "source-fp32") -> None:
+    def __init__(self, *, precision: Precision = "fast-fp16") -> None:
         super().__init__()
         self._precision: Precision = parse_precision(precision)
         self._packed_cache = PackedWeightCache()
@@ -597,16 +598,24 @@ class NNInteractiveResEncUNet(nn.Module):
 
 
 def load_weights(
-    weights_file: Path, *, precision: Precision = "source-fp32"
+    weights_file: Path, *, precision: Precision = "fast-fp16"
 ) -> NNInteractiveResEncUNet:
-    """Load converted SafeTensors weights into an eval-mode ``NNInteractiveResEncUNet``."""
+    """Load converted SafeTensors weights into an eval-mode ``NNInteractiveResEncUNet``.
+
+    The file must be labeled as v2.0. v1.0 has the same tensor shapes but other prompt channels,
+    so its weights would load and give wrong masks.
+    """
     tier = parse_precision(precision)
     if not weights_file.is_file():
         raise AssetNotReadyError(f"nnInteractive weights file is missing: {weights_file}")
     apply_cache_limit(mx)
-    loaded = mx.load(str(weights_file))
-    if not isinstance(loaded, dict):
-        raise AssetNotReadyError(f"Expected a tensor mapping in {weights_file}")
+    loaded, metadata = cast(
+        "tuple[dict[str, array], dict[str, str]]", mx.load(str(weights_file), return_metadata=True)
+    )
+    if metadata.get("checkpoint") != CHECKPOINT:
+        raise AssetNotReadyError(
+            f"{weights_file} does not hold {CHECKPOINT} weights; omit weights_path to download them"
+        )
     items: list[tuple[str, array]] = [(k, v.astype(mx.float32)) for k, v in loaded.items()]
     net = NNInteractiveResEncUNet(precision=tier)
     net.eval()

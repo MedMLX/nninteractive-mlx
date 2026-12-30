@@ -1,4 +1,4 @@
-"""Contract, geometry, and numerical tests for nnInteractive v1.0 MLX."""
+"""Contract, geometry, and numerical tests for nnInteractive v2.0 MLX."""
 
 from __future__ import annotations
 

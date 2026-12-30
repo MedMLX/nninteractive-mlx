@@ -1,4 +1,4 @@
-"""Interactive 3D segmentation session for nnInteractive v1.0 on Apple Silicon MLX.
+"""Interactive 3D segmentation session for nnInteractive v2.0 on Apple Silicon MLX.
 
 The session works in the caller's array order, like the upstream ``nnInteractiveInferenceSession``:
 no reorientation, no resampling. For a NIfTI volume that is the native ``(X, Y, Z)`` voxel order
@@ -37,23 +37,26 @@ if TYPE_CHECKING:
 
 mx = import_mlx()
 
-# Official nnInteractive v1.0 channel indices inside the 7-channel interaction volume:
+# nnInteractive v2.0 channel indices inside the 7-channel interaction volume (upstream's
+# ``inference_info.json``). Points and scribbles share a pair.
 PREV_SEG_CH = 0
 BBOX_POS_CH = 1
 BBOX_NEG_CH = 2
-POINT_POS_CH = 3
-POINT_NEG_CH = 4
-SCRIBBLE_POS_CH = 5
-SCRIBBLE_NEG_CH = 6
+LASSO_POS_CH = 3
+LASSO_NEG_CH = 4
+POINT_SCRIBBLE_POS_CH = 5
+POINT_SCRIBBLE_NEG_CH = 6
 NUM_INTERACTION_CHANNELS = 7
-DILATION_CHANNELS: frozenset[int] = frozenset(
-    {POINT_POS_CH, POINT_NEG_CH, SCRIBBLE_POS_CH, SCRIBBLE_NEG_CH}
-)
+# Thin prompts are dilated before a zoomed-out crop is averaged down, or they would fade away.
+DILATION_CHANNELS: frozenset[int] = frozenset({POINT_SCRIBBLE_POS_CH, POINT_SCRIBBLE_NEG_CH})
 
 MAX_AUTOZOOM_FACTOR = 4.0
 AUTOZOOM_GROWTH_FACTOR = 1.5
 INTERACTION_DECAY = 0.98
 POINT_RADIUS = 4
+# Refinement patches count as covering only their interior: the patch shrunk by this margin, the
+# context the network needs around a voxel.
+REFINEMENT_MARGIN: tuple[int, int, int] = (24, 24, 24)
 # Stored prompts are pre-multiplied by a growing intensity. Past float16's maximum, the stored
 # channels are rescaled so the intensity returns to a tenth of it (upstream's renormalization).
 _FP16_MAX = float(np.finfo(np.float16).max)
@@ -166,8 +169,49 @@ def _patch_zoom(bbox: list[list[int]]) -> tuple[list[int], float]:
     return center, max(1.0, max(req / ps for req, ps in zip(requested, PATCH_SIZE, strict=True)))
 
 
+def uncovered_prompt_box(center: list[int], boxes: list[list[list[int]]]) -> list[list[int]] | None:
+    """Return a refinement patch for the prompt at ``center`` if no planned patch holds it.
+
+    Patches go where the coarse prediction changed. A small correction can change it by less than
+    the opening of the difference map removes, so the prompt would show no effect while changes
+    elsewhere are refined. The patch keeps ``center`` in its interior and otherwise shifts towards
+    the hull of ``boxes``, which the working copy spans. Upstream's
+    ``_interaction_patch_if_uncovered``.
+    """
+    for box in boxes:
+        if all(
+            lb + m <= c < ub - m
+            for (lb, ub), c, m in zip(box, center, REFINEMENT_MARGIN, strict=True)
+        ):
+            return None
+    hull = _union_bboxes(boxes)
+    if hull is None:
+        return None
+    patch: list[list[int]] = []
+    for c, p, m, (hull_lb, hull_ub) in zip(
+        center, PATCH_SIZE, REFINEMENT_MARGIN, hull, strict=True
+    ):
+        lo, hi = sorted((hull_lb, hull_ub - p))
+        lb = min(max(c - p // 2, lo), hi)
+        lb = min(max(lb, c - p + m + 1), c - m)
+        patch.append([lb, lb + p])
+    return patch
+
+
+def _refinement_fade_weights() -> list[array]:
+    """Per-axis patch weights: 1 in the interior, falling linearly to 0 at the border."""
+    weights: list[array] = []
+    for axis, (p, m) in enumerate(zip(PATCH_SIZE, REFINEMENT_MARGIN, strict=True)):
+        centers = np.arange(p, dtype=np.float32) + 0.5
+        beyond = np.maximum(np.maximum(m - centers, centers - (p - m)), 0)
+        shape = [1, 1, 1]
+        shape[axis] = p
+        weights.append(mx.array((1 - beyond / m).astype(np.float32).reshape(shape)))
+    return weights
+
+
 class NNInteractiveSession:
-    """Stateful 3D interactive segmentation session matching DKFZ ``nnInteractive`` v1.0.
+    """Stateful 3D interactive segmentation session matching DKFZ ``nnInteractive`` 2.9.0.
 
     Workflow:
       1. ``session = NNInteractiveSession(weights_file)``
@@ -185,7 +229,7 @@ class NNInteractiveSession:
         do_autozoom: bool = True,
         point_radius: int = POINT_RADIUS,
         interaction_decay: float = INTERACTION_DECAY,
-        precision: Precision = "source-fp32",
+        precision: Precision = "fast-fp16",
     ) -> None:
         if not 0.0 < interaction_decay <= 1.0:
             raise InvalidInputError(f"interaction_decay must be in (0, 1], got {interaction_decay}")
@@ -314,7 +358,7 @@ class NNInteractiveSession:
         self._queued_zooms.append(1.0)
         self._bump_intensity()
 
-        ch = POINT_POS_CH if include_interaction else POINT_NEG_CH
+        ch = POINT_SCRIBBLE_POS_CH if include_interaction else POINT_SCRIBBLE_NEG_CH
         r = self.point_radius
         dst_lo = [max(0, c - r) for c in coords]
         dst_hi = [min(s, c + r + 1) for c, s in zip(coords, shape, strict=True)]
@@ -354,7 +398,7 @@ class NNInteractiveSession:
             raise InvalidInputError(f"Bounding box has non-positive size: {bbox_coords}")
         if sum(sz == 1 for sz in raw_sizes) == 0:
             raise InvalidInputError(
-                "nnInteractive v1.0 supports single-slice 2D bounding boxes only"
+                "nnInteractive v2.0 supports single-slice 2D bounding boxes only"
             )
 
         shape = (img.shape[0], img.shape[1], img.shape[2])
@@ -416,7 +460,7 @@ class NNInteractiveSession:
         run_prediction: bool = True,
     ) -> NDArray[np.uint8] | None:
         """Add a 3D scribble mask prompt; nonzero voxels count as scribbled."""
-        ch = SCRIBBLE_POS_CH if include_interaction else SCRIBBLE_NEG_CH
+        ch = POINT_SCRIBBLE_POS_CH if include_interaction else POINT_SCRIBBLE_NEG_CH
         return self._add_mask_interaction(scribble_mask, ch, run_prediction=run_prediction)
 
     def add_lasso_interaction(
@@ -427,7 +471,7 @@ class NNInteractiveSession:
         run_prediction: bool = True,
     ) -> NDArray[np.uint8] | None:
         """Add a 3D filled lasso mask prompt; nonzero voxels count as inside."""
-        ch = BBOX_POS_CH if include_interaction else BBOX_NEG_CH
+        ch = LASSO_POS_CH if include_interaction else LASSO_NEG_CH
         return self._add_mask_interaction(lasso_mask, ch, run_prediction=run_prediction)
 
     def add_initial_seg_interaction(
@@ -516,10 +560,16 @@ class NNInteractiveSession:
         stacked = mx.stack(channels, axis=-1)[None, ...]
         return stacked, scaled_size, scaled_bbox, previous_prediction
 
-    def _run_network_binary(self, patch_nhwdc: array) -> array:
+    def _run_network(self, patch_nhwdc: array) -> array:
+        """Foreground logit minus background logit per voxel; positive where the object is."""
         net, _, _, _ = self._require_ready()
         logits = net(patch_nhwdc)[0]
-        pred = (logits[..., 1] > logits[..., 0]).astype(mx.float32)
+        margin = logits[..., 1] - logits[..., 0]
+        mx.eval(margin)
+        return margin
+
+    def _run_network_binary(self, patch_nhwdc: array) -> array:
+        pred = (self._run_network(patch_nhwdc) > 0).astype(mx.float32)
         mx.eval(pred)
         return pred
 
@@ -650,14 +700,20 @@ class NNInteractiveSession:
             diff_u8[inter[PREV_SEG_CH][_bbox_to_slices(planning)] > 0.5] = 1
 
         local_boxes = generate_bounding_boxes(
-            diff_u8, bbox_size=PATCH_SIZE, stride="auto", margin=(24, 24, 24), max_depth=3
+            diff_u8, bbox_size=PATCH_SIZE, stride="auto", margin=REFINEMENT_MARGIN, max_depth=3
         )
         if not local_boxes:
             return fallback
-        return [
+        boxes = [
             [[lb + p[0], ub + p[0]] for (lb, ub), p in zip(box, planning, strict=True)]
             for box in local_boxes
         ]
+        if not force_full_refine:
+            prompt_box = uncovered_prompt_box(center, boxes)
+            if prompt_box is not None:
+                # Last, so its prediction wins where patches overlap.
+                boxes.append(prompt_box)
+        return boxes
 
     def _refine_coarse(
         self,
@@ -668,9 +724,11 @@ class NNInteractiveSession:
         """Refine each planned patch at full resolution, in order, and commit only those patches.
 
         A working copy of the previous segmentation over the patches' hull starts from the stored
-        channel with the coarse prediction injected on ``seen``; each refined patch is pasted into
-        it so later patches see it. The stored channel holds only 0 and 1, so the copy is uint8.
-        The image and the other prompt channels are read per patch from the full arrays.
+        channel with the coarse prediction injected on ``seen``. Each patch's foreground
+        probability ``p`` is blended into it as ``w * p + (1 - w) * value``, where ``w`` is 1 in
+        the patch interior and falls to 0 at its border, so patches leave no seams. The next
+        patch's input and the committed mask use the copy thresholded at 0.5; it is float16, as
+        upstream's. The image and the other prompt channels are read per patch.
         """
         _, img, inter, target = self._require_ready()
         shape = (img.shape[0], img.shape[1], img.shape[2])
@@ -678,7 +736,7 @@ class NNInteractiveSession:
         if hull is None:
             return
         hull_shape = (hull[0][1] - hull[0][0], hull[1][1] - hull[1][0], hull[2][1] - hull[2][0])
-        work = np.zeros(hull_shape, dtype=np.uint8)
+        work = np.zeros(hull_shape, dtype=np.float16)
         valid = _clip_bbox(hull, shape)
         if valid is not None:
             work[_bbox_to_slices(_bbox_to_local(valid, hull))] = inter[PREV_SEG_CH][
@@ -686,20 +744,26 @@ class NNInteractiveSession:
             ]
         _paste_3d(work, coarse_seen, _bbox_to_local(seen, hull))
 
+        fade = _refinement_fade_weights()
         for box in bboxes:
             sl = _bbox_to_slices(_bbox_to_local(box, hull))
+            old = mx.array(work[sl]).astype(mx.float32)
             channels: list[array] = [mx.array(_crop_and_pad_3d(img, box))]
             for ch in range(NUM_INTERACTION_CHANNELS):
                 if ch == PREV_SEG_CH:
-                    channels.append(mx.array(work[sl].astype(np.float32)))
+                    channels.append((old > 0.5).astype(mx.float32))
                     continue
                 channels.append(self._normalize_prompt(mx.array(_crop_and_pad_3d(inter[ch], box))))
             patch = mx.stack(channels, axis=-1)[None, ...]
-            refined = self._run_network_binary(patch)
-            work[sl] = np.asarray(refined, dtype=np.uint8)
+            delta = mx.sigmoid(self._run_network(patch)) - old
+            for weight in fade:
+                delta = delta * weight
+            blended = (delta + old).astype(mx.float16)
+            mx.eval(blended)
+            work[sl] = np.asarray(blended)
 
         for box in bboxes:
-            refined_u8 = work[_bbox_to_slices(_bbox_to_local(box, hull))]
+            refined_u8 = (work[_bbox_to_slices(_bbox_to_local(box, hull))] > 0.5).astype(np.uint8)
             _paste_3d(inter[PREV_SEG_CH], refined_u8, box)
             _paste_3d(target, refined_u8, box)
 

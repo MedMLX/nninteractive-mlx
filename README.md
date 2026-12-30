@@ -26,7 +26,7 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 
 | Model | Weights download | Peak MLX memory | Measured on |
 | :--- | ---: | ---: | :--- |
-| `nninteractive` | 409 MB | 6.17 GB | 512×512×99 abdominal CT, one box prompt with 4× AutoZoom and refinement |
+| `nninteractive` | 409 MB | 3.93 GB | 512×512×99 abdominal CT, one click on the liver with 2.25× AutoZoom and refinement |
 
 ## Install
 
@@ -52,7 +52,8 @@ print(result["outputs"]["mask"])
 
 Weights download from [`MedMLX/nninteractive-mlx`](https://huggingface.co/MedMLX/nninteractive-mlx)
 on first use; `medmlx setup nninteractive` downloads ahead of time. For local weights,
-pass `weights_path` as a folder containing `model.safetensors`.
+pass `weights_path` as a folder containing the converted v2.0 `model.safetensors`; v1.0
+weights are rejected.
 
 Prompts index the NIfTI data array in its native `(X, Y, Z)` order; the image is not
 reoriented or resampled. A point is a zero-based `[x, y, z]` voxel index. A box is three
@@ -115,7 +116,7 @@ with load_model() as model:
 | `initial_mask_path` | Optional NIfTI mask with the image's shape and affine; nonzero voxels seed the segmentation |
 | `do_autozoom` | `True` by default; widens the field of view up to 4× for objects larger than one patch |
 | `weights_path` | Optional folder containing `model.safetensors` |
-| `precision` | `source-fp32` (default, float32) or `fast-fp16` (convolutions in float16; normalization and the segmentation head stay float32) |
+| `precision` | `fast-fp16` (default; convolutions in float16, normalization and the segmentation head in float32) or `source-fp32` (all float32; 6.20 GB peak on the CT above) |
 | `overwrite` | `False` by default; an existing mask is replaced only when `True` |
 
 - **Mask:** uint8, 1 for the object and 0 elsewhere, on the input grid with the input
@@ -130,8 +131,8 @@ with load_model() as model:
 
 - **Coordinates:** prompts index the stored array. A viewer that displays the scan in a
   standard orientation may number voxels differently, so convert its coordinates first.
-- **Boxes:** the v1.0 weights take boxes that span a single slice.
-- **Weights license:** the nnInteractive v1.0 weights are CC BY-NC-SA 4.0, for
+- **Boxes:** the v2.0 weights take boxes that span a single slice.
+- **Weights license:** the nnInteractive v2.0 weights are CC BY-NC-SA 4.0, for
   non-commercial use only.
 
 ## Use with MedMLX
@@ -145,4 +146,4 @@ medmlx describe nninteractive
 
 ## License
 
-[Apache-2.0](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/LICENSE). See [third-party notices](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/THIRD_PARTY_NOTICES.md). The nnInteractive v1.0 weights by the DKFZ Division of Medical Image Computing are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and limited to non-commercial use.
+[Apache-2.0](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/LICENSE). See [third-party notices](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/THIRD_PARTY_NOTICES.md). The nnInteractive v2.0 weights by the DKFZ Division of Medical Image Computing are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and limited to non-commercial use.

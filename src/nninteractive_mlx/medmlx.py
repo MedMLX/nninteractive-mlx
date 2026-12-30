@@ -1,4 +1,4 @@
-"""MedMLX runner, reusable stateful model, and declaration for nnInteractive v1.0.
+"""MedMLX runner, reusable stateful model, and declaration for nnInteractive v2.0.
 
 The NIfTI data array is passed to the session in its native ``(X, Y, Z)`` order with no
 reorientation, as upstream callers pass it; prompts are zero-based indices into that array, and
@@ -41,6 +41,10 @@ if TYPE_CHECKING:
     from nninteractive_mlx.session import NNInteractiveSession
 
 WEIGHTS_FILE = "model.safetensors"
+# Releases up to 0.2.0 download v1.0 from the core entry "nninteractive", which must not change.
+WEIGHTS_ID = "nninteractive-v2"
+# Float32 convolutions peaked up to 2.4 GB above fast-fp16 on the same CT and prompts.
+_SOURCE_FP32_EXTRA_BYTES = 2_400_000_000
 
 MODEL: ModelDeclaration = {
     "id": "nninteractive",
@@ -50,7 +54,8 @@ MODEL: ModelDeclaration = {
     "validate_arguments": "nninteractive_mlx.medmlx:validate_arguments",
     "estimate_peak_bytes": "nninteractive_mlx.medmlx:estimate_peak_bytes",
     "cohort": "nninteractive_mlx.medmlx:load_model",
-    "peak_memory_gb": 6.17,
+    "weights_from": {"weights_path": WEIGHTS_ID},
+    "peak_memory_gb": 3.93,
     "summary": (
         "Promptable 3D medical image segmentation across CT, MRI, PET and 3D microscopy "
         "using 3D points, 2D slice boxes, scribbles, and lassos."
@@ -140,7 +145,7 @@ def validate_arguments(
     prompts: list[Prompt] | None = None,
     initial_mask_path: PathLike | None = None,
     do_autozoom: object = True,
-    precision: Precision = "source-fp32",
+    precision: Precision = "fast-fp16",
     **_: object,
 ) -> None:
     """Check prompt structure before the worker loads the input image."""
@@ -176,7 +181,9 @@ def estimate_peak_bytes(
     if shape is None:
         return None
     # Session holds the normalized float32 volume and prompt/prediction working buffer.
-    return reference_peak_bytes + 2 * 4 * math.prod(shape)
+    volume_bytes = 2 * 4 * math.prod(shape)
+    fp32 = arguments.get("precision") == "source-fp32"
+    return reference_peak_bytes + volume_bytes + (_SOURCE_FP32_EXTRA_BYTES if fp32 else 0)
 
 
 def _require_nifti_input(role: str, path: PathLike) -> Path:
@@ -272,7 +279,7 @@ def _open_session(
 ) -> tuple[Path, str | None, NNInteractiveSession]:
     if weights_path is None:
         import_mlx()
-    folder = model_folder("nninteractive", weights_path)
+    folder = model_folder(WEIGHTS_ID, weights_path)
     revision = weights_revision(folder)
     weights_file = folder / WEIGHTS_FILE
     if not weights_file.is_file():
@@ -362,7 +369,7 @@ def _publish_mask(
 
 
 class NNInteractiveModel:
-    """Reusable stateful nnInteractive v1.0 model keeping ResEnc-L weights resident on Metal.
+    """Reusable stateful nnInteractive v2.0 model keeping ResEnc-L weights resident on Metal.
 
     Caches the normalized 3D volume across repeated calls on the same ``image_path`` and
     exposes ``set_image``, ``add_prompt``, ``refine``, and ``reset`` for multi-turn
@@ -374,7 +381,7 @@ class NNInteractiveModel:
         *,
         weights_path: PathLike | None = None,
         do_autozoom: bool = True,
-        precision: Precision = "source-fp32",
+        precision: Precision = "fast-fp16",
     ) -> None:
         self._precision: Precision = parse_precision(precision)
         self._folder, self._revision, session = _open_session(
@@ -772,9 +779,9 @@ def load_model(
     *,
     weights_path: PathLike | None = None,
     do_autozoom: bool = True,
-    precision: Precision = "source-fp32",
+    precision: Precision = "fast-fp16",
 ) -> NNInteractiveModel:
-    """Load nnInteractive v1.0 once for stateful interactive sessions or cohorts."""
+    """Load nnInteractive v2.0 once for stateful interactive sessions or cohorts."""
     return NNInteractiveModel(
         weights_path=weights_path, do_autozoom=do_autozoom, precision=precision
     )
@@ -790,7 +797,7 @@ def run(
     initial_mask_path: PathLike | None = None,
     do_autozoom: bool = True,
     weights_path: PathLike | None = None,
-    precision: Precision = "source-fp32",
+    precision: Precision = "fast-fp16",
     overwrite: bool = False,
 ) -> RunResult:
     """Segment a 3D NIfTI scan interactively on Metal using point/box/scribble/lasso prompts.
