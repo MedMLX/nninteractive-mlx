@@ -286,7 +286,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "medmlx-core", extras = ["nifti"], specifier = ">=0.3.8,<0.4" },
-    { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5,<0.33" },
+    { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5,<0.34" },
     { name = "nibabel", specifier = ">=5.4.2,<6" },
     { name = "numpy", specifier = ">=2.0,<3" },
 ]
