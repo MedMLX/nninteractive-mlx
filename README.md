@@ -28,6 +28,9 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 | :--- | ---: | ---: | :--- |
 | `nninteractive` | 409 MB | 3.93 GB | 512×512×99 abdominal CT, one click on the liver with 2.25× AutoZoom and refinement |
 
+The MedMLX memory estimate adds 19 bytes per voxel for the normalized image, prompt
+channels and mask in host memory.
+
 ## Install
 
 ```bash

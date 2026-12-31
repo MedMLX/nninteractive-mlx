@@ -16,9 +16,9 @@ from medmlx_core.nax_conv import (
     try_nax_conv3d,
 )
 from medmlx_core.precision_tiers import parse_precision
-from medmlx_core.runtime import import_mlx
+from medmlx_core.runtime import apply_default_cache_limit, import_mlx
 
-from nninteractive_mlx.precision import PRECISION_TIERS, Precision, apply_cache_limit
+from nninteractive_mlx.precision import PRECISION_TIERS, Precision
 
 if TYPE_CHECKING:
     from medmlx_core.typing import MetalKernel, MlxRuntime
@@ -561,7 +561,7 @@ def load_weights(
     tier: Precision = parse_precision(precision, PRECISION_TIERS)
     if not weights_file.is_file():
         raise AssetNotReadyError(f"nnInteractive weights file is missing: {weights_file}")
-    apply_cache_limit(mx)
+    apply_default_cache_limit(mx)
     loaded, metadata = cast(
         "tuple[dict[str, array], dict[str, str]]", mx.load(str(weights_file), return_metadata=True)
     )

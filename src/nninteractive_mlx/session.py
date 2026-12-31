@@ -242,7 +242,7 @@ class NNInteractiveSession(LoadedModel[NNInteractiveResEncUNet]):
         self.do_autozoom = do_autozoom
         self.point_radius = point_radius
         self.interaction_decay = interaction_decay
-        self._point_strel = build_point_strel(point_radius, use_distance_transform=True)
+        self._point_strel = build_point_strel(point_radius)
 
         self._image: NDArray[np.float32] | None = None
         self._interactions: NDArray[np.float16] | None = None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -211,8 +212,8 @@ def test_memory_estimate_covers_source_fp32() -> None:
     fp32 = estimate_peak_bytes(
         arguments={"precision": "source-fp32"}, images=[image], reference_peak_bytes=declared
     )
-    # Measured peaks on this grid.
-    assert default is not None and default >= 3_933_000_000
+    # Full-size host buffers: image, seven prompt channels and binary target.
+    assert default == declared + 512 * 512 * 99 * (4 + 7 * 2 + 1)
     assert fp32 is not None and fp32 >= 6_205_000_000
 
 
@@ -287,6 +288,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
     lasso[6:9, 6:9, 5] = 1
     write_volume(lasso_file, lasso, affine, dtype=np.uint8)
 
+    sources: list[weakref.ReferenceType[np.ndarray[tuple[int, ...], np.dtype[StoredScalar]]]] = []
     set_image_calls = 0
     orig_set_image = NNInteractiveSession.set_image
 
@@ -294,6 +296,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         self: NNInteractiveSession, image: np.ndarray[tuple[int, ...], np.dtype[StoredScalar]]
     ) -> None:
         nonlocal set_image_calls
+        sources.append(weakref.ref(image))
         set_image_calls += 1
         orig_set_image(self, image)
 
@@ -305,6 +308,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         # 1. Initial set_image loads and normalizes once.
         s1 = model.set_image(image_path=scan_a)
         validate_outputs(s1)
+        assert sources[0]() is None
         assert set_image_calls == 1
         assert s1["details"]["cached_image"] is False
         assert s1["details"]["precision"] == "fast-fp16"
