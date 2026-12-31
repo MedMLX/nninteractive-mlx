@@ -11,15 +11,14 @@ from medmlx_core.errors import AssetNotReadyError
 from medmlx_core.instance_norm import group_norm_affine_ndhwc, instance_norm_ndhwc_eligible
 from medmlx_core.nax_conv import (
     PackedWeightCache,
-    nax_available,
-    nax_conv3d,
-    nax_conv3d_beneficial,
-    nax_eligible,
+    nax_conv3d_suitable,
     nax_group_norm_conv3d,
+    try_nax_conv3d,
 )
+from medmlx_core.precision_tiers import parse_precision
 from medmlx_core.runtime import import_mlx
 
-from nninteractive_mlx.precision import Precision, apply_cache_limit, parse_precision
+from nninteractive_mlx.precision import PRECISION_TIERS, Precision, apply_cache_limit
 
 if TYPE_CHECKING:
     from medmlx_core.typing import MetalKernel, MlxRuntime
@@ -69,11 +68,6 @@ def _scalar(value: float) -> array:
     return mx.array([value], dtype=mx.float32)
 
 
-@lru_cache(maxsize=16)
-def _zero_bias(channels: int) -> array:
-    return mx.zeros((channels,), dtype=mx.float32)
-
-
 class _SplitWeights:
     """Cached contiguous half-width conv weights held outside ``nn.Module.parameters()``."""
 
@@ -98,55 +92,22 @@ def _conv3d_weight_nax_or_mlx(
 ) -> array:
     """Run 3D conv via M5 NAX when eligible and beneficial, else ``mx.conv3d``."""
     dtype = x.dtype
+    if residual is not None and residual.dtype != dtype:
+        residual = residual.astype(dtype)
+    if kernel_size == 3 and padding == 1:
+        out = try_nax_conv3d(
+            x, weight_param, None if bias_param is None else bias_param.astype(mx.float32),
+            cache=packed_cache, layout="ndhwc", stride=stride,
+            residual=residual, fused=residual is not None, mx=mx,
+        )
+        if out is not None:
+            return out
     weight = weight_param if weight_param.dtype == dtype else weight_param.astype(dtype)
-    out_ch = int(weight.shape[0])
-    if (
-        kernel_size == 3
-        and padding == 1
-        and nax_available(mx)
-        and nax_eligible(weight, layout="ndhwc")
-    ):
-        spatial = (int(x.shape[1]), int(x.shape[2]), int(x.shape[3]))
-        in_ch = int(x.shape[-1])
-        bits = 16 if dtype == mx.float16 else 32
-        if nax_conv3d_beneficial(
-            spatial,
-            in_ch,
-            out_ch,
-            stride=stride,
-            fused=residual is not None,
-            dtype_bits=bits,
-        ):
-            packed = packed_cache.get(weight, layout="ndhwc", dtype=dtype, mx=mx)
-            bias_fp32 = (
-                _zero_bias(out_ch)
-                if bias_param is None
-                else (
-                    bias_param if bias_param.dtype == mx.float32 else bias_param.astype(mx.float32)
-                )
-            )
-            res_in = (
-                None
-                if residual is None
-                else (residual if residual.dtype == dtype else residual.astype(dtype))
-            )
-            return nax_conv3d(
-                x,
-                packed,
-                bias_fp32,
-                layout="ndhwc",
-                stride=stride,
-                residual=res_in,
-                mx=mx,
-            )
     y = mx.conv3d(x, weight, stride=stride, padding=padding)
     if bias_param is not None:
         bias = bias_param if bias_param.dtype == dtype else bias_param.astype(dtype)
         y = y + bias
-    if residual is not None:
-        res_in = residual if residual.dtype == dtype else residual.astype(dtype)
-        y = y + res_in
-    return y
+    return y if residual is None else y + residual
 
 
 class InstanceNorm3d(nn.Module):
@@ -405,16 +366,8 @@ class BasicBlockD(nn.Module):
             if self.conv2.conv.weight.dtype == dtype
             else self.conv2.conv.weight.astype(dtype)
         )
-        spatial = (int(h1.shape[1]), int(h1.shape[2]), int(h1.shape[3]))
-        out_ch = int(w2.shape[0])
-        bits = 16 if dtype == mx.float16 else 32
-        if (
-            nax_available(mx)
-            and instance_norm_ndhwc_eligible(h1)
-            and nax_eligible(w2, layout="ndhwc")
-            and nax_conv3d_beneficial(
-                spatial, out_ch, out_ch, stride=1, fused=True, dtype_bits=bits
-            )
+        if instance_norm_ndhwc_eligible(h1) and nax_conv3d_suitable(
+            h1, w2, layout="ndhwc", fused=True, mx=mx
         ):
             # Fuse conv1.norm (affine InstanceNorm) + LeakyReLU(0.01) directly into conv2's NAX
             # pack kernel so the full normalized intermediate tensor is never materialized.
@@ -430,7 +383,7 @@ class BasicBlockD(nn.Module):
                 self.conv1.norm.bias,
                 packed2,
                 bias2,
-                groups=out_ch,
+                groups=int(w2.shape[0]),
                 eps=self.conv1.norm.eps,
                 layout="ndhwc",
                 activation="leaky_relu",
@@ -494,7 +447,7 @@ class NNInteractiveResEncUNet(nn.Module):
 
     def __init__(self, *, precision: Precision = "fast-fp16") -> None:
         super().__init__()
-        self._precision: Precision = parse_precision(precision)
+        self._precision: Precision = parse_precision(precision, PRECISION_TIERS)
         self._packed_cache = PackedWeightCache()
         self.stem = ConvNormAct(
             IN_CHANNELS,
@@ -605,7 +558,7 @@ def load_weights(
     The file must be labeled as v2.0. v1.0 has the same tensor shapes but other prompt channels,
     so its weights would load and give wrong masks.
     """
-    tier = parse_precision(precision)
+    tier: Precision = parse_precision(precision, PRECISION_TIERS)
     if not weights_file.is_file():
         raise AssetNotReadyError(f"nnInteractive weights file is missing: {weights_file}")
     apply_cache_limit(mx)

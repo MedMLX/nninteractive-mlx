@@ -18,15 +18,17 @@ from medmlx_core.declarations import EstimateImage, ModelDeclaration
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.geometry import same_grid
+from medmlx_core.loaded_model import LoadedModel
 from medmlx_core.outputs import Artifact, artifact
 from medmlx_core.outputs import RunResult as _RunResult
+from medmlx_core.precision_tiers import parse_precision
 from medmlx_core.runtime import import_mlx
 from medmlx_core.timing import measure_stage
 from medmlx_core.volumes import StoredScalar, Volume, read_volume, write_like
 from medmlx_core.weights import model_folder, weights_revision
 from numpy.typing import NDArray
 
-from nninteractive_mlx.precision import Precision, parse_precision
+from nninteractive_mlx.precision import PRECISION_TIERS, Precision
 from nninteractive_mlx.prompts import (
     ArrayMaskPrompt,
     MaskPrompt,
@@ -149,7 +151,7 @@ def validate_arguments(
     **_: object,
 ) -> None:
     """Check prompt structure before the worker loads the input image."""
-    parse_precision(precision)
+    parse_precision(precision, PRECISION_TIERS)
     if not isinstance(do_autozoom, bool):
         raise InvalidInputError("do_autozoom must be true or false")
     if initial_mask_path is not None:
@@ -368,13 +370,15 @@ def _publish_mask(
     }
 
 
-class NNInteractiveModel:
+class NNInteractiveModel(LoadedModel["NNInteractiveSession"]):
     """Reusable stateful nnInteractive v2.0 model keeping ResEnc-L weights resident on Metal.
 
     Caches the normalized 3D volume across repeated calls on the same ``image_path`` and
     exposes ``set_image``, ``add_prompt``, ``refine``, and ``reset`` for multi-turn
     interactive segmentation sessions (compatible with MedMLX's ``ModelSession``).
     """
+
+    label = "nnInteractive model"
 
     def __init__(
         self,
@@ -383,11 +387,11 @@ class NNInteractiveModel:
         do_autozoom: bool = True,
         precision: Precision = "fast-fp16",
     ) -> None:
-        self._precision: Precision = parse_precision(precision)
+        self._precision: Precision = parse_precision(precision, PRECISION_TIERS)
         self._folder, self._revision, session = _open_session(
             weights_path=weights_path, do_autozoom=do_autozoom, precision=self._precision
         )
-        self._session: NNInteractiveSession | None = session
+        super().__init__(session, import_mlx())
         self._active_image_key: _ImageKey | None = None
         self._active_volume: Volume[StoredScalar] | None = None
         self._active_image_path: Path | None = None
@@ -406,13 +410,7 @@ class NNInteractiveModel:
     @property
     def session(self) -> NNInteractiveSession:
         """Underlying interactive session holding the normalized image and prompt buffers."""
-        return self._require_session()
-
-    def _require_session(self) -> NNInteractiveSession:
-        session = self._session
-        if session is None:
-            raise RuntimeError("nnInteractive model is closed")
-        return session
+        return self.network
 
     def _prepare_image(
         self, image_path: PathLike
@@ -489,7 +487,7 @@ class NNInteractiveModel:
         re-reading disk or re-running z-score normalization; ``reset=True`` clears accumulated
         prompts in-place.
         """
-        session = self._require_session()
+        session = self.network
         init_file = (
             _require_nifti_input("initial_mask_path", initial_mask_path)
             if initial_mask_path is not None
@@ -525,7 +523,7 @@ class NNInteractiveModel:
 
     def reset(self) -> SessionResult:
         """Clear accumulated prompts and prediction while keeping the normalized image cached."""
-        session = self._require_session()
+        session = self.network
         session.reset_interactions()
         self._prompt_count = 0
         details: SessionDetails = {
@@ -563,7 +561,7 @@ class NNInteractiveModel:
         overwrite: bool = False,
     ) -> RunResult:
         """Add one point, box, scribble, or lasso prompt to the active image without resetting."""
-        session = self._require_session()
+        session = self.network
         with measure_stage("preprocessing"):
             if image_path is not None:
                 image_file, key, vol, cached = self._prepare_image(image_path)
@@ -632,7 +630,7 @@ class NNInteractiveModel:
         overwrite: bool = False,
     ) -> RunResult:
         """Apply one or more refinement prompts onto the current session without wiping state."""
-        session = self._require_session()
+        session = self.network
         with measure_stage("preprocessing"):
             if image_path is not None:
                 image_file, key, vol, cached = self._prepare_image(image_path)
@@ -696,7 +694,7 @@ class NNInteractiveModel:
         re-reading and re-normalizing the scan. Set ``reset_interactions=False`` (or call
         ``add_prompt`` / ``refine``) to accumulate prompts onto the previous segmentation.
         """
-        session = self._require_session()
+        session = self.network
         cached_image = (
             (self._active_image_key, self._active_volume)
             if self._active_image_key is not None and self._active_volume is not None
@@ -764,15 +762,9 @@ class NNInteractiveModel:
         self._active_volume = None
         self._active_image_path = None
         self._prompt_count = 0
-        if self._session is not None:
-            self._session.close()
-            self._session = None
-
-    def __enter__(self) -> NNInteractiveModel:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.close()
+        if self._network is not None:
+            self._network.close()
+        super().close()
 
 
 def load_model(
@@ -807,7 +799,7 @@ def run(
         initial_mask_path: Mask to start from, in the same file types and on
             ``image_path``'s voxel grid; nonzero voxels are the object.
     """
-    parsed_precision = parse_precision(precision)
+    parsed_precision: Precision = parse_precision(precision, PRECISION_TIERS)
     with measure_stage("preprocessing"):
         prepared = _prepare_run_inputs(
             image_path=image_path,

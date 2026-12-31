@@ -36,7 +36,7 @@ keywords = [
   "nninteractive",
 ]
 dependencies = [
-  "medmlx-core[nifti]>=0.3.8,<0.4",
+  "medmlx-core[nifti]>=0.3.14,<0.4",
   "mlx>=0.32.5,<0.34; platform_system == 'Darwin' and platform_machine == 'arm64'",
   "nibabel>=5.4.2,<6",
   "numpy>=2.0,<3",

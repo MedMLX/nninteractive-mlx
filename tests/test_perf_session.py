@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import mlx.nn as nn
 import numpy as np
@@ -25,7 +25,7 @@ from nninteractive_mlx.network import (
     NNInteractiveResEncUNet,
     load_weights,
 )
-from nninteractive_mlx.precision import parse_precision
+from nninteractive_mlx.precision import Precision
 from nninteractive_mlx.prompts import MaskPrompt, admit_prompts
 from nninteractive_mlx.session import (
     BBOX_NEG_CH,
@@ -174,7 +174,7 @@ def test_fast_fp16_forward_and_precision_validation() -> None:
     assert corr > 0.99
 
     with pytest.raises(InvalidInputError, match="precision"):
-        parse_precision("bf16")
+        NNInteractiveResEncUNet(precision=cast(Precision, "bf16"))
 
 
 def test_load_weights_preserves_precision_contract(tmp_path: Path) -> None:

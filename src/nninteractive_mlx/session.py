@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from medmlx_core.errors import InvalidInputError
+from medmlx_core.loaded_model import LoadedModel
+from medmlx_core.precision_tiers import parse_precision
 from medmlx_core.runtime import import_mlx
 from medmlx_core.volumes import StoredScalar
 from numpy.typing import NDArray
@@ -29,7 +31,7 @@ from nninteractive_mlx.ops import (
     trilinear_interpolate_3d,
     trilinear_resize_crop,
 )
-from nninteractive_mlx.precision import Precision, parse_precision
+from nninteractive_mlx.precision import PRECISION_TIERS, Precision
 from nninteractive_mlx.prompts import checked_mask
 
 if TYPE_CHECKING:
@@ -210,7 +212,7 @@ def _refinement_fade_weights() -> list[array]:
     return weights
 
 
-class NNInteractiveSession:
+class NNInteractiveSession(LoadedModel[NNInteractiveResEncUNet]):
     """Stateful 3D interactive segmentation session matching DKFZ ``nnInteractive`` 2.9.0.
 
     Workflow:
@@ -221,6 +223,8 @@ class NNInteractiveSession:
          ``add_lasso_interaction``, or ``add_initial_seg_interaction``.
       4. Read ``session.prediction`` (uint8 binary mask on the input volume grid).
     """
+
+    label = "NNInteractiveSession"
 
     def __init__(
         self,
@@ -233,10 +237,8 @@ class NNInteractiveSession:
     ) -> None:
         if not 0.0 < interaction_decay <= 1.0:
             raise InvalidInputError(f"interaction_decay must be in (0, 1], got {interaction_decay}")
-        self._precision: Precision = parse_precision(precision)
-        self._net: NNInteractiveResEncUNet | None = load_weights(
-            weights_file, precision=self._precision
-        )
+        self._precision: Precision = parse_precision(precision, PRECISION_TIERS)
+        super().__init__(load_weights(weights_file, precision=self._precision), mx)
         self.do_autozoom = do_autozoom
         self.point_radius = point_radius
         self.interaction_decay = interaction_decay
@@ -314,11 +316,10 @@ class NNInteractiveSession:
     ) -> tuple[
         NNInteractiveResEncUNet, NDArray[np.float32], NDArray[np.float16], NDArray[np.uint8]
     ]:
-        if self._net is None:
-            raise RuntimeError("NNInteractiveSession is closed")
+        network = self.network
         if self._image is None or self._interactions is None or self._target is None:
             raise RuntimeError("Call set_image() before adding interactions")
-        return self._net, self._image, self._interactions, self._target
+        return network, self._image, self._interactions, self._target
 
     def _bump_intensity(self) -> None:
         """Raise the intensity new prompts are stored at by ``1 / interaction_decay``.
@@ -772,12 +773,4 @@ class NNInteractiveSession:
         self._image = None
         self._interactions = None
         self._target = None
-        if self._net is not None:
-            self._net = None
-            mx.clear_cache()
-
-    def __enter__(self) -> NNInteractiveSession:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.close()
+        super().close()
