@@ -33,11 +33,19 @@ channels and mask in host memory.
 
 ## Install
 
+Use Python 3.13 or 3.14 on an Apple Silicon Mac with Metal. In a fresh project folder,
+create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
 uv pip install "nninteractive-mlx>=0.2.0"
 ```
+
+The published 0.2.0 package uses nnInteractive v1.0 weights and defaults to
+`source-fp32`. The examples below describe the development version, which uses
+v2.0 weights and defaults to `fast-fp16`. To try it from this checkout, run
+`uv pip install -e .` in the active environment. Keep the two checkpoints separate.
 
 ## Run
 
@@ -68,7 +76,7 @@ order:
 ```python
 result = run(
     image_path="ct.nii.gz",
-    output_dir="out",
+    output_dir="out-prompts",
     prompts=[
         {"box": [[98, 149], [213, 263], [66, 67]], "label": 1},
         {"point": [124, 240, 62], "label": 1},
@@ -90,7 +98,7 @@ with load_model() as model:
     model.set_image(image_path="ct.nii.gz")
     model.add_prompt(box=[[98, 149], [213, 263], [66, 67]])
     model.add_prompt(point=[124, 240, 62])
-    model.add_prompt(point=[146, 261, 65], label=0, output_dir="out")
+    model.add_prompt(point=[146, 261, 65], label=0, output_dir="out-session")
     model.reset()
 ```
 
@@ -143,9 +151,20 @@ with load_model() as model:
 
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `nninteractive` from an MCP client. Weights download on first use.
 
+For the CLI and MCP server, install the `segment` group in an isolated tool
+environment. Skip the install if you already have `medmlx[all,mcp]`.
+
 ```sh
-uv tool install --python 3.13 "medmlx[all,mcp]"
+uv tool install --python 3.13 "medmlx[segment,mcp]>=0.17.0"
+medmlx doctor nninteractive
 medmlx describe nninteractive
+```
+
+The tool uses the published model. Replace the example point with a voxel inside your target in the stored array. Inspect `outputs/cli-click/mask.nii.gz` on that slice.
+
+```sh
+medmlx run nninteractive image_path=ct.nii.gz \
+  'points_voxels:=[[199,157,66]]' 'point_labels:=[1]' output_dir=outputs/cli-click
 ```
 
 ## License
