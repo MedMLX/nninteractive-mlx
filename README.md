@@ -99,9 +99,10 @@ with load_model() as model:
 - `refine` applies a `prompts` list, or `points_voxels` with `point_labels`, to the current
   mask and writes the result to `output_dir`.
 - `reset` clears the prompts and the mask and keeps the image.
-- `model.run` takes the arguments of `run` other than the model settings. Each call starts
-  from no prompts, and `reset_interactions=False` keeps them. Calls on several scans reuse
-  the loaded network.
+- `model.run` reuses the network across scans. On the same scan, it clears earlier
+  prompts by default. Pass `reset_interactions=False` to refine the previous mask.
+  A different scan starts with an empty prompt history. Set `do_autozoom` on a
+  call to override the loaded model's setting for that call.
 
 ### Inputs and outputs
 
