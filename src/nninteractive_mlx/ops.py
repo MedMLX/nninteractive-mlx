@@ -262,15 +262,6 @@ def _area_sum(x: array, windows: list[tuple[IndexArray, IndexArray]]) -> array:
     return acc / lengths[0] / lengths[1] / lengths[2]
 
 
-def area_interpolate_3d(x: array, target_shape: tuple[int, int, int]) -> array:
-    """3D area resize matching ``F.interpolate(..., mode='area')`` on CPU in float32."""
-    windows = [
-        _area_windows(s, p)
-        for s, p in zip((x.shape[0], x.shape[1], x.shape[2]), target_shape, strict=True)
-    ]
-    return _area_sum(x, windows)
-
-
 def area_resize_crop(
     volume: NDArray[np.float16],
     bbox: Box,
@@ -279,9 +270,10 @@ def area_resize_crop(
 ) -> array:
     """Area resize of the zero-padded crop ``bbox`` of a nonnegative ``volume``, dilated first.
 
-    Equals ``area_interpolate_3d(iterative_3x3_same_padding_pool3d(crop, kernel_size))`` on the
-    padded crop, bit for bit, while touching only the neighborhood of the nonzero voxels, as in
-    nnInteractive's ``utils/sparse_resample.py``:
+    Equals dense 3D area interpolation (``F.interpolate(..., mode='area')`` in float32) of
+    ``iterative_3x3_same_padding_pool3d(crop, kernel_size)`` on the padded crop, bit for bit,
+    while touching only the neighborhood of the nonzero voxels, as in nnInteractive's
+    ``utils/sparse_resample.py``:
 
     * ``B`` is the bounding box of the nonzero voxels and ``D`` is ``B`` grown by the dilation
       radius and clipped to the crop. Outside ``D`` the dilated crop is zero; inside, dilating

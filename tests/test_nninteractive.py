@@ -16,7 +16,6 @@ from medmlx_core.volumes import write_volume
 from nninteractive_mlx.medmlx import run
 from nninteractive_mlx.network import fast_up2x
 from nninteractive_mlx.ops import (
-    area_interpolate_3d,
     area_resize_crop,
     build_point_strel,
     generate_bounding_boxes,
@@ -28,7 +27,7 @@ from nninteractive_mlx.ops import (
     trilinear_interpolate_3d,
     trilinear_resize_crop,
 )
-from nninteractive_mlx.prompts import SliceBox, admit_prompts
+from nninteractive_mlx.prompts import MaskPrompt, SliceBox, admit_prompts
 
 mx = import_mlx()
 
@@ -43,6 +42,38 @@ def _padded_crop(volume: np.ndarray, bbox: list[list[int]]) -> np.ndarray:
     dst = tuple(slice(lb - b[0], ub - b[0]) for (lb, ub), b in zip(valid, bbox, strict=True))
     crop[dst] = volume[tuple(slice(lb, ub) for lb, ub in valid)]
     return crop
+
+
+def _dense_area_3d(
+    x: np.ndarray, target_shape: tuple[int, int, int]
+) -> np.ndarray[tuple[int, ...], np.dtype[np.float32]]:
+    arr = x.astype(np.float32)
+    starts: list[np.ndarray] = []
+    lengths: list[np.ndarray] = []
+    for s, p in zip(arr.shape, target_shape, strict=True):
+        o = np.arange(p)
+        lo = (o * s) // p
+        hi = ((o + 1) * s + p - 1) // p
+        starts.append(lo)
+        lengths.append(hi - lo)
+    acc = np.zeros(target_shape, dtype=np.float32)
+    for td in range(int(lengths[0].max())):
+        id_ = np.minimum(starts[0] + td, arr.shape[0] - 1)
+        md = (td < lengths[0])[:, None, None]
+        for th in range(int(lengths[1].max())):
+            ih = np.minimum(starts[1] + th, arr.shape[1] - 1)
+            mh = (th < lengths[1])[None, :, None]
+            for tw in range(int(lengths[2].max())):
+                iw = np.minimum(starts[2] + tw, arr.shape[2] - 1)
+                mw = (tw < lengths[2])[None, None, :]
+                vals = arr[np.ix_(id_, ih, iw)]
+                acc = acc + np.where(md & mh & mw, vals, np.float32(0.0))
+    return (
+        acc
+        / lengths[0].astype(np.float32)[:, None, None]
+        / lengths[1].astype(np.float32)[None, :, None]
+        / lengths[2].astype(np.float32)[None, None, :]
+    )
 
 
 def test_point_strel_and_round_odd() -> None:
@@ -91,8 +122,8 @@ def test_resizers_hand_computed() -> None:
     np.testing.assert_array_equal(up.ravel(), [0.0, 1.0, 3.0, 4.0])
 
     # Area: windows [floor(o*S/P), ceil((o+1)*S/P)) overlap when S/P is not an integer.
-    x = (10.0 * np.arange(4)[:, None, None] + np.arange(3)[None, None, :]).astype(np.float32)
-    area = _np(area_interpolate_3d(mx.array(x), (2, 1, 2)))
+    x = (10.0 * np.arange(4)[:, None, None] + np.arange(3)[None, None, :]).astype(np.float16)
+    area = _np(area_resize_crop(x, [[0, 4], [0, 1], [0, 3]], (2, 1, 2)))
     np.testing.assert_array_equal(area[:, 0, :], [[5.5, 6.5], [25.5, 26.5]])
 
     # Nearest: source floor(o * 1.5); the crop starts one voxel before the volume (zero there).
@@ -120,7 +151,8 @@ def test_crop_resizers_match_dense_definition(scale: float) -> None:
     channel[lo[0] : lo[0] + 4, lo[1] : lo[1] + 3, lo[2] : lo[2] + 5] = rng.random((4, 3, 5)) + 0.5
     crop = mx.array(_padded_crop(channel, bbox))
     for kernel in (1, 3, 7):
-        expected = _np(area_interpolate_3d(iterative_3x3_same_padding_pool3d(crop, kernel), out))
+        dilated = _np(iterative_3x3_same_padding_pool3d(crop, kernel))
+        expected = _dense_area_3d(dilated, out)
         np.testing.assert_array_equal(_np(area_resize_crop(channel, bbox, out, kernel)), expected)
 
 
@@ -184,24 +216,32 @@ def test_refinement_boxes_match_upstream() -> None:
     ]
 
 
-def test_admit_prompts_contract() -> None:
-    """Admits points and single-slice 2D boxes; rejects 3D boxes and invalid coordinates."""
+def test_admit_prompts_contract(tmp_path: Path) -> None:
+    """Admits points, 2D boxes, scribbles and lassos; rejects 3D boxes and out-of-bounds coords."""
     coords, labels = admit_prompts([[1, 2, 3]], [1], None, (10, 10, 10))
     assert coords == [(1, 2, 3)]
     assert labels == [1]
 
+    scribble = tmp_path / "scribble.nii.gz"
+    lasso = tmp_path / "lasso.nii.gz"
+    scribble.touch()
+    lasso.touch()
     coords2, labels2 = admit_prompts(
         None,
         None,
         [
             {"point": [2, 3, 4], "label": 1},
             {"box": [[1, 5], [2, 6], [4, 5]], "label": 0},
+            {"scribble_path": str(scribble), "label": 1},
+            {"lasso_path": str(lasso), "label": 0},
         ],
         (10, 10, 10),
     )
-    assert len(coords2) == 2
+    assert len(coords2) == 4
     assert isinstance(coords2[1], SliceBox)
-    assert labels2 == [1, 0]
+    assert isinstance(coords2[2], MaskPrompt) and coords2[2].kind == "scribble"
+    assert isinstance(coords2[3], MaskPrompt) and coords2[3].kind == "lasso"
+    assert labels2 == [1, 0, 1, 0]
 
     with pytest.raises(InvalidInputError, match="single-slice"):
         admit_prompts(None, None, [{"box": [[1, 5], [2, 6], [3, 7]], "label": 1}], (10, 10, 10))

@@ -27,7 +27,6 @@ from nninteractive_mlx.network import (
     load_weights,
 )
 from nninteractive_mlx.precision import Precision
-from nninteractive_mlx.prompts import MaskPrompt, admit_prompts
 from nninteractive_mlx.session import (
     BBOX_NEG_CH,
     BBOX_POS_CH,
@@ -175,7 +174,7 @@ def test_fast_fp16_forward_and_precision_validation() -> None:
     assert corr > 0.99
 
     with pytest.raises(InvalidInputError, match="precision"):
-        NNInteractiveResEncUNet(precision=cast(Precision, "bf16"))
+        NNInteractiveResEncUNet(precision=cast(Precision, "fast-bf16"))
 
 
 def test_load_weights_preserves_precision_contract(tmp_path: Path) -> None:
@@ -215,31 +214,6 @@ def test_memory_estimate_covers_source_fp32() -> None:
     # Full-size host buffers: image, seven prompt channels and binary target.
     assert default == declared + 512 * 512 * 99 * (4 + 7 * 2 + 1)
     assert fp32 is not None and fp32 >= 6_205_000_000
-
-
-def test_admit_prompts_supports_scribble_and_lasso(tmp_path: Path) -> None:
-    """admit_prompts admits scribble_path and lasso_path alongside points and 2D boxes."""
-    scribble = tmp_path / "scribble.nii.gz"
-    lasso = tmp_path / "lasso.nii.gz"
-    mask = np.zeros((10, 10, 10), dtype=np.uint8)
-    mask[2:5, 2:5, 5] = 1
-    write_volume(scribble, mask, np.eye(4, dtype=np.float64), dtype=np.uint8)
-    write_volume(lasso, mask, np.eye(4, dtype=np.float64), dtype=np.uint8)
-
-    items, labels = admit_prompts(
-        None,
-        None,
-        [
-            {"point": [1, 2, 3], "label": 1},
-            {"box": [[1, 5], [2, 6], [4, 5]], "label": 0},
-            {"scribble_path": str(scribble), "label": 1},
-            {"lasso_path": str(lasso), "label": 0},
-        ],
-        (10, 10, 10),
-    )
-    assert labels == [1, 0, 1, 0]
-    assert isinstance(items[2], MaskPrompt) and items[2].kind == "scribble"
-    assert isinstance(items[3], MaskPrompt) and items[3].kind == "lasso"
 
 
 def test_stateful_model_caches_image_across_prompts_and_refine(
