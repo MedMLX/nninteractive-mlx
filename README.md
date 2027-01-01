@@ -7,7 +7,7 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 [![PyPI](https://img.shields.io/pypi/v/nninteractive-mlx)](https://pypi.org/project/nninteractive-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/nninteractive-mlx)](https://pypi.org/project/nninteractive-mlx/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/nninteractive-mlx.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/nninteractive-mlx/blob/v0.3.0/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/nninteractive-mlx)
 [![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
@@ -28,9 +28,6 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 | :--- | ---: | ---: | :--- |
 | `nninteractive` | 409 MB | 3.93 GB | 512×512×99 abdominal CT, one click on the liver with 2.25× AutoZoom and refinement |
 
-These figures are for the unreleased development version. MedMLX declares 6.17 GB for
-the published 0.2.0 package.
-
 The MedMLX memory estimate adds 19 bytes per voxel for the normalized image, prompt
 channels and mask in host memory.
 
@@ -42,14 +39,11 @@ create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "nninteractive-mlx>=0.2.0"
+uv pip install "nninteractive-mlx>=0.3.0"
 ```
 
-The published 0.2.0 package uses nnInteractive v1.0 weights and defaults to
-`source-fp32`. The rest of this page describes the unreleased development version,
-which uses v2.0 weights and defaults to `fast-fp16`. To try it from a checkout of the
-`dev` branch, run `uv pip install -e .` in the active environment. Keep the two
-checkpoints separate.
+Version 0.3 uses nnInteractive v2.0 weights and defaults to `fast-fp16`. Earlier versions
+use v1.0 weights and default to `source-fp32`. The two checkpoints are not interchangeable.
 
 ## Run
 
@@ -159,12 +153,12 @@ For the CLI and MCP server, install the `segment` group in an isolated tool
 environment. Skip the install if you already have `medmlx[all,mcp]`.
 
 ```sh
-uv tool install --python 3.13 "medmlx[segment,mcp]>=0.17.0"
+uv tool install --python 3.13 "medmlx[segment,mcp]>=0.18.0"
 medmlx doctor nninteractive
 medmlx describe nninteractive
 ```
 
-This install runs the published 0.2.0 package with v1.0 weights. Replace the example point with a voxel inside your target in the stored array. Inspect `outputs/cli-click/mask.nii.gz` on that slice.
+Replace the example point with a voxel inside your target in the stored array. Inspect `outputs/cli-click/mask.nii.gz` on that slice.
 
 ```sh
 medmlx run nninteractive image_path=ct.nii.gz \
@@ -173,4 +167,4 @@ medmlx run nninteractive image_path=ct.nii.gz \
 
 ## License
 
-[Apache-2.0](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/LICENSE). See [third-party notices](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/THIRD_PARTY_NOTICES.md). The nnInteractive v1.0 and v2.0 weights by the DKFZ Division of Medical Image Computing are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and limited to non-commercial use.
+[Apache-2.0](https://github.com/MedMLX/nninteractive-mlx/blob/v0.3.0/LICENSE). See [third-party notices](https://github.com/MedMLX/nninteractive-mlx/blob/v0.3.0/THIRD_PARTY_NOTICES.md). The nnInteractive v1.0 and v2.0 weights by the DKFZ Division of Medical Image Computing are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and limited to non-commercial use.
