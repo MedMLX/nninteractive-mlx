@@ -1,4 +1,4 @@
-"""Pure-MLX runtime for DKFZ nnInteractive v1.0 3D interactive segmentation."""
+"""Pure-MLX runtime for DKFZ nnInteractive v2.0 3D interactive segmentation."""
 
 from __future__ import annotations
 

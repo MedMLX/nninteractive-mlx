@@ -37,14 +37,12 @@ def round_to_nearest_odd(number: float) -> int:
 
 
 @lru_cache(maxsize=8)
-def build_point_strel(radius: int, use_distance_transform: bool = True) -> NDArray[np.float32]:
+def build_point_strel(radius: int) -> NDArray[np.float32]:
     """Build a 3D spherical point prompt kernel matching nnInteractive's ``build_point``."""
     r = int(radius)
     coords = np.arange(-r, r + 1, dtype=np.int32)
     zz, yy, xx = np.meshgrid(coords, coords, coords, indexing="ij")
     sphere = (zz * zz + yy * yy + xx * xx) <= (r * r)
-    if not use_distance_transform:
-        return sphere.astype(np.float32)
     pad = np.pad(sphere, 1, mode="constant", constant_values=False)
     inside = np.argwhere(pad)
     outside = np.argwhere(~pad)

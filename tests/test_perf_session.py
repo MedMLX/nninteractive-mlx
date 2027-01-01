@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import mlx.nn as nn
 import numpy as np
 import pytest
-from medmlx_core.errors import InvalidInputError
+from medmlx_core.errors import AssetNotReadyError, InvalidInputError
 from medmlx_core.outputs import validate_outputs
 from medmlx_core.runtime import import_mlx
 from medmlx_core.volumes import StoredScalar, write_volume
@@ -16,25 +17,30 @@ from mlx.utils import tree_flatten
 
 import nninteractive_mlx.network as net_mod
 import nninteractive_mlx.session as session_mod
-from nninteractive_mlx.medmlx import NNInteractiveModel
+from nninteractive_mlx.medmlx import MODEL, NNInteractiveModel, estimate_peak_bytes
 from nninteractive_mlx.network import (
+    CHECKPOINT,
+    PATCH_SIZE,
     ConvNormAct,
     InstanceNorm3d,
     NNInteractiveResEncUNet,
     load_weights,
 )
-from nninteractive_mlx.precision import parse_precision
+from nninteractive_mlx.precision import Precision
 from nninteractive_mlx.prompts import MaskPrompt, admit_prompts
 from nninteractive_mlx.session import (
     BBOX_NEG_CH,
     BBOX_POS_CH,
-    POINT_NEG_CH,
-    POINT_POS_CH,
-    SCRIBBLE_POS_CH,
+    LASSO_NEG_CH,
+    LASSO_POS_CH,
+    POINT_SCRIBBLE_NEG_CH,
+    POINT_SCRIBBLE_POS_CH,
     NNInteractiveSession,
+    uncovered_prompt_box,
 )
 
 if TYPE_CHECKING:
+    from medmlx_core.declarations import EstimateImage
     from mlx.core import array
 
 mx = import_mlx()
@@ -169,23 +175,46 @@ def test_fast_fp16_forward_and_precision_validation() -> None:
     assert corr > 0.99
 
     with pytest.raises(InvalidInputError, match="precision"):
-        parse_precision("bf16")
+        NNInteractiveResEncUNet(precision=cast(Precision, "bf16"))
 
 
 def test_load_weights_preserves_precision_contract(tmp_path: Path) -> None:
-    """load_weights loads strict SafeTensors weights for both source-fp32 and fast-fp16."""
+    """load_weights applies the precision tier and refuses weights not labeled v2.0."""
     mx.random.seed(29)
     net = NNInteractiveResEncUNet(precision="source-fp32")
     tensors: dict[str, array] = {
         k: v.astype(mx.float32) for k, v in tree_flatten(net.parameters())
     }
     ckpt = tmp_path / "model.safetensors"
+    # v1.0 weights have the same shapes and no label; they would load and give wrong masks.
     mx.save_safetensors(str(ckpt), tensors)
+    with pytest.raises(AssetNotReadyError, match=CHECKPOINT):
+        load_weights(ckpt)
+    mx.save_safetensors(str(ckpt), tensors, metadata={"checkpoint": CHECKPOINT})
 
-    loaded_fp16 = load_weights(ckpt, precision="fast-fp16")
+    loaded_fp16 = load_weights(ckpt)
     assert loaded_fp16.precision == "fast-fp16"
     assert loaded_fp16.stem.conv.weight.dtype == mx.float16
     assert loaded_fp16.seg_head.weight.dtype == mx.float32
+
+
+def test_memory_estimate_covers_source_fp32() -> None:
+    """The declared peak is for the default precision; float32 needs more."""
+    peak_gb = MODEL.get("peak_memory_gb")
+    assert peak_gb is not None
+    declared = round(peak_gb * 1e9)
+    image: EstimateImage = {
+        "parameter": "image_path", "shape": [512, 512, 99], "spacing_mm": [0.8, 0.8, 2.5]
+    }
+    default = estimate_peak_bytes(
+        arguments={}, images=[image], reference_peak_bytes=declared
+    )
+    fp32 = estimate_peak_bytes(
+        arguments={"precision": "source-fp32"}, images=[image], reference_peak_bytes=declared
+    )
+    # Full-size host buffers: image, seven prompt channels and binary target.
+    assert default == declared + 512 * 512 * 99 * (4 + 7 * 2 + 1)
+    assert fp32 is not None and fp32 >= 6_205_000_000
 
 
 def test_admit_prompts_supports_scribble_and_lasso(tmp_path: Path) -> None:
@@ -259,6 +288,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
     lasso[6:9, 6:9, 5] = 1
     write_volume(lasso_file, lasso, affine, dtype=np.uint8)
 
+    sources: list[weakref.ReferenceType[np.ndarray[tuple[int, ...], np.dtype[StoredScalar]]]] = []
     set_image_calls = 0
     orig_set_image = NNInteractiveSession.set_image
 
@@ -266,6 +296,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         self: NNInteractiveSession, image: np.ndarray[tuple[int, ...], np.dtype[StoredScalar]]
     ) -> None:
         nonlocal set_image_calls
+        sources.append(weakref.ref(image))
         set_image_calls += 1
         orig_set_image(self, image)
 
@@ -277,6 +308,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         # 1. Initial set_image loads and normalizes once.
         s1 = model.set_image(image_path=scan_a)
         validate_outputs(s1)
+        assert sources[0]() is None
         assert set_image_calls == 1
         assert s1["details"]["cached_image"] is False
         assert s1["details"]["precision"] == "fast-fp16"
@@ -298,7 +330,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         assert set_image_calls == 1
         assert r2["details"]["prompt_count"] == 2
         session = model.session
-        assert float(session.interactions[POINT_POS_CH].max()) > 0.0
+        assert float(session.interactions[POINT_SCRIBBLE_POS_CH].max()) > 0.0
         assert float(session.interactions[BBOX_NEG_CH].max()) > 0.0
 
         # 4. Scribble prompt without writing output accumulates cleanly.
@@ -306,7 +338,7 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         validate_outputs(r3)
         assert r3["outputs"] == {}
         assert r3["details"]["prompt_count"] == 3
-        assert float(session.interactions[SCRIBBLE_POS_CH].max()) > 0.0
+        assert float(session.interactions[POINT_SCRIBBLE_POS_CH, 3, 4, 5]) > 0.0
 
         # 5. refine() adds lasso + negative point while keeping cached volume and prior prompts.
         r4 = model.refine(
@@ -320,8 +352,11 @@ def test_stateful_model_caches_image_across_prompts_and_refine(
         assert set_image_calls == 1
         assert r4["details"]["cached_image"] is True
         assert r4["details"]["prompt_count"] == 5
-        assert float(session.interactions[BBOX_POS_CH].max()) > 0.0
-        assert float(session.interactions[POINT_NEG_CH].max()) > 0.0
+        assert float(session.interactions[LASSO_POS_CH].max()) > 0.0
+        assert float(session.interactions[POINT_SCRIBBLE_NEG_CH].max()) > 0.0
+        # Lassos have their own channels in v2.0; none leaks into the box pair.
+        assert float(session.interactions[BBOX_POS_CH].max()) == 0.0
+        assert float(session.interactions[LASSO_NEG_CH].max()) == 0.0
 
         # 6. Invalid prompt fails cleanly without corrupting session state.
         with pytest.raises(InvalidInputError):
@@ -427,3 +462,58 @@ def test_bad_prompts_preserve_the_previous_segmentation(
             session.add_bbox_interaction([[3, 4], [0, 2], [0, 2]], run_prediction=False)
         np.testing.assert_array_equal(session.prediction, seed)
         np.testing.assert_array_equal(session.interactions, before)
+
+
+def test_refinement_adds_a_patch_for_an_uncovered_prompt() -> None:
+    """A prompt no planned patch holds in its interior gets its own patch, as upstream 2.9.0."""
+    planned = [[[100, 292], [200, 392], [200, 392]], [[420, 612], [420, 612], [420, 612]]]
+    for center in ([124, 300, 300], [267, 300, 300], [500, 500, 500]):
+        assert uncovered_prompt_box(center, planned) is None
+    # Expected boxes were produced once by upstream nnInteractive 2.9.0.
+    for center, expected in (
+        ([123, 300, 300], [[99, 291], [200, 392], [200, 392]]),
+        ([268, 300, 300], [[101, 293], [200, 392], [200, 392]]),
+        ([300, 10, 300], [[133, 325], [-14, 178], [200, 392]]),
+        ([-20, 640, 215], [[-44, 148], [473, 665], [191, 383]]),
+    ):
+        assert uncovered_prompt_box(center, planned[:1]) == expected
+    # Inside a large hull the patch stays centered on the prompt.
+    apart = [[[0, 192]] * 3, [[400, 592]] * 3]
+    assert uncovered_prompt_box([296, 296, 296], apart) == [[200, 392]] * 3
+
+
+def test_refinement_fades_patch_borders_into_the_coarse_mask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Foreground predicted only near a patch border is dropped; interior predictions are kept."""
+
+    def load(_path: Path, *, precision: str) -> NNInteractiveResEncUNet:
+        return NNInteractiveResEncUNet()
+
+    background = np.full(PATCH_SIZE, -10.0, dtype=np.float32)
+    rim_only = background.copy()
+    for axis in range(3):
+        faces = np.moveaxis(rim_only, axis, 0)
+        faces[:3] = faces[-3:] = 10.0
+    # Each lasso spans the volume, so it runs one zoomed-out pass and then refines one patch.
+    outputs = iter([background, -background, background, rim_only])
+
+    def next_output(_self: NNInteractiveSession, _patch: array) -> array:
+        return mx.array(next(outputs))
+
+    monkeypatch.setattr(session_mod, "load_weights", load)
+    monkeypatch.setattr(NNInteractiveSession, "_run_network", next_output)
+    lasso = np.zeros(PATCH_SIZE, dtype=np.uint8)
+    lasso[:, :, 96] = 1
+    with NNInteractiveSession(tmp_path / "model.safetensors") as session:
+        session.set_image(np.random.default_rng(0).normal(size=PATCH_SIZE).astype(np.float32))
+        session.add_lasso_interaction(lasso)
+        kept = np.flatnonzero(session.prediction[:, 96, 96])
+        # The weight passes one half between voxels 11 and 12 of the 24-voxel margin.
+        assert (int(kept[0]), int(kept[-1])) == (12, 179)
+        assert session.prediction[12, 12, 96] == 0
+
+        session.reset_interactions()
+        session.add_lasso_interaction(lasso)
+        assert not session.prediction.any()
+    assert next(outputs, None) is None

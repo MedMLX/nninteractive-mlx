@@ -174,7 +174,7 @@ wheels = [
 
 [[package]]
 name = "medmlx-core"
-version = "0.3.11"
+version = "0.3.14"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
@@ -182,9 +182,9 @@ dependencies = [
     { name = "numpy" },
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b6/cb/e65022d5aa540a4077536efe022738b8794188ca74be213763ed2df3399d/medmlx_core-0.3.11.tar.gz", hash = "sha256:3a387085f4b1d393d6a4255079e1ca8063eb0cc70ffa3b042cce364e1fd13df9", size = 187647, upload-time = "2026-12-24T20:28:28.147Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c5/4e/d65be8bf23b23effdbc020aea3a49f359a1c125cf28189e9cd1479011403/medmlx_core-0.3.14.tar.gz", hash = "sha256:e5b4c193d49c828e6918682f8de1f91663e2a6ce597b72b36c08eba7aabc8f7c", size = 191539, upload-time = "2026-12-31T00:23:37.701Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/09/4a/5fb0b99bedc75fad4ba47de8a65ba2ec9190430ce5d5a846034d0de446b7/medmlx_core-0.3.11-py3-none-any.whl", hash = "sha256:4bced7258d849f32172ef3a361b0d1755f672df162e4ce972a41fb133f195863", size = 212706, upload-time = "2026-12-24T20:28:27.158Z" },
+    { url = "https://files.pythonhosted.org/packages/58/1c/c66bbe7d21805b65ab260d4fe1d1af4130ac69a3f5cef605d524c3faa65d/medmlx_core-0.3.14-py3-none-any.whl", hash = "sha256:45f985f0598ec3a03556a83312b5dfc47d8c9ea72fe9b54c7d03354f54f3a5ea", size = 217567, upload-time = "2026-12-31T00:23:36.673Z" },
 ]
 
 [package.optional-dependencies]
@@ -262,7 +262,7 @@ wheels = [
 
 [[package]]
 name = "nninteractive-mlx"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "medmlx-core", extra = ["nifti"] },
@@ -285,8 +285,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "medmlx-core", extras = ["nifti"], specifier = ">=0.3.8,<0.4" },
-    { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5,<0.33" },
+    { name = "medmlx-core", extras = ["nifti"], specifier = ">=0.3.14,<0.4" },
+    { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5,<0.34" },
     { name = "nibabel", specifier = ">=5.4.2,<6" },
     { name = "numpy", specifier = ">=2.0,<3" },
 ]

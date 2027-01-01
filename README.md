@@ -7,7 +7,7 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 [![PyPI](https://img.shields.io/pypi/v/nninteractive-mlx)](https://pypi.org/project/nninteractive-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/nninteractive-mlx)](https://pypi.org/project/nninteractive-mlx/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/nninteractive-mlx.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/nninteractive-mlx/blob/v0.3.0/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/nninteractive-mlx)
 [![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
@@ -26,15 +26,24 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 
 | Model | Weights download | Peak MLX memory | Measured on |
 | :--- | ---: | ---: | :--- |
-| `nninteractive` | 409 MB | 6.17 GB | 512×512×99 abdominal CT, one box prompt with 4× AutoZoom and refinement |
+| `nninteractive` | 409 MB | 3.93 GB | 512×512×99 abdominal CT, one click on the liver with 2.25× AutoZoom and refinement |
+
+The MedMLX memory estimate adds 19 bytes per voxel for the normalized image, prompt
+channels and mask in host memory.
 
 ## Install
+
+Use Python 3.13 or 3.14 on an Apple Silicon Mac with Metal. In a fresh project folder,
+create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "nninteractive-mlx>=0.2.0"
+uv pip install "nninteractive-mlx>=0.3.0"
 ```
+
+Version 0.3 uses nnInteractive v2.0 weights and defaults to `fast-fp16`. Earlier versions
+use v1.0 weights and default to `source-fp32`. The two checkpoints are not interchangeable.
 
 ## Run
 
@@ -52,7 +61,8 @@ print(result["outputs"]["mask"])
 
 Weights download from [`MedMLX/nninteractive-mlx`](https://huggingface.co/MedMLX/nninteractive-mlx)
 on first use; `medmlx setup nninteractive` downloads ahead of time. For local weights,
-pass `weights_path` as a folder containing `model.safetensors`.
+pass `weights_path` as a folder containing the converted v2.0 `model.safetensors`; v1.0
+weights are rejected.
 
 Prompts index the NIfTI data array in its native `(X, Y, Z)` order; the image is not
 reoriented or resampled. A point is a zero-based `[x, y, z]` voxel index. A box is three
@@ -64,7 +74,7 @@ order:
 ```python
 result = run(
     image_path="ct.nii.gz",
-    output_dir="out",
+    output_dir="out-prompts",
     prompts=[
         {"box": [[98, 149], [213, 263], [66, 67]], "label": 1},
         {"point": [124, 240, 62], "label": 1},
@@ -86,7 +96,7 @@ with load_model() as model:
     model.set_image(image_path="ct.nii.gz")
     model.add_prompt(box=[[98, 149], [213, 263], [66, 67]])
     model.add_prompt(point=[124, 240, 62])
-    model.add_prompt(point=[146, 261, 65], label=0, output_dir="out")
+    model.add_prompt(point=[146, 261, 65], label=0, output_dir="out-session")
     model.reset()
 ```
 
@@ -116,7 +126,7 @@ with load_model() as model:
 | `initial_mask_path` | Optional NIfTI mask with the image's shape and affine; nonzero voxels seed the segmentation |
 | `do_autozoom` | `True` by default; widens the field of view up to 4× for objects larger than one patch |
 | `weights_path` | Optional folder containing `model.safetensors` |
-| `precision` | `source-fp32` (default, float32) or `fast-fp16` (convolutions in float16; normalization and the segmentation head stay float32) |
+| `precision` | `fast-fp16` (default; convolutions in float16, normalization and the segmentation head in float32) or `source-fp32` (all float32; 6.20 GB peak on the CT above) |
 | `overwrite` | `False` by default; an existing mask is replaced only when `True` |
 
 - **Mask:** uint8, 1 for the object and 0 elsewhere, on the input grid with the input
@@ -131,19 +141,30 @@ with load_model() as model:
 
 - **Coordinates:** prompts index the stored array. A viewer that displays the scan in a
   standard orientation may number voxels differently, so convert its coordinates first.
-- **Boxes:** the v1.0 weights take boxes that span a single slice.
-- **Weights license:** the nnInteractive v1.0 weights are CC BY-NC-SA 4.0, for
+- **Boxes:** the v2.0 weights take boxes that span a single slice.
+- **Weights license:** the nnInteractive v2.0 weights are CC BY-NC-SA 4.0, for
   non-commercial use only.
 
 ## Use with MedMLX
 
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `nninteractive` from an MCP client. Weights download on first use.
 
+For the CLI and MCP server, install the `segment` group in an isolated tool
+environment. Skip the install if you already have `medmlx[all,mcp]`.
+
 ```sh
-uv tool install --python 3.13 "medmlx[all,mcp]"
+uv tool install --python 3.13 "medmlx[segment,mcp]>=0.18.0"
+medmlx doctor nninteractive
 medmlx describe nninteractive
+```
+
+Replace the example point with a voxel inside your target in the stored array. Inspect `outputs/cli-click/mask.nii.gz` on that slice.
+
+```sh
+medmlx run nninteractive image_path=ct.nii.gz \
+  'points_voxels:=[[199,157,66]]' 'point_labels:=[1]' output_dir=outputs/cli-click
 ```
 
 ## License
 
-[Apache-2.0](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/LICENSE). See [third-party notices](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/THIRD_PARTY_NOTICES.md). The nnInteractive v1.0 weights by the DKFZ Division of Medical Image Computing are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and limited to non-commercial use.
+[Apache-2.0](https://github.com/MedMLX/nninteractive-mlx/blob/v0.3.0/LICENSE). See [third-party notices](https://github.com/MedMLX/nninteractive-mlx/blob/v0.3.0/THIRD_PARTY_NOTICES.md). The nnInteractive v1.0 and v2.0 weights by the DKFZ Division of Medical Image Computing are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and limited to non-commercial use.

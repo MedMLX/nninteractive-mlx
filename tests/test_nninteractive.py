@@ -1,4 +1,4 @@
-"""Contract, geometry, and numerical tests for nnInteractive v1.0 MLX."""
+"""Contract, geometry, and numerical tests for nnInteractive v2.0 MLX."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def _padded_crop(volume: np.ndarray, bbox: list[list[int]]) -> np.ndarray:
 
 def test_point_strel_and_round_odd() -> None:
     """Point structuring element is symmetric, normalized to 1.0 at center, and matches radius."""
-    strel = build_point_strel(4, use_distance_transform=True)
+    strel = build_point_strel(4)
     assert strel.shape == (9, 9, 9)
     assert float(strel[4, 4, 4]) == pytest.approx(1.0, abs=1e-6)
     assert float(strel[0, 0, 0]) == 0.0

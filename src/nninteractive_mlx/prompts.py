@@ -108,7 +108,7 @@ def _parse_box(bounds: list[list[int]], shape: tuple[int, int, int] | None) -> S
         )
     if all(hi - lo > 1 for lo, hi in bounds):
         raise InvalidInputError(
-            "The released nnInteractive v1.0 checkpoint supports single-slice boxes only"
+            "The released nnInteractive v2.0 checkpoint supports single-slice boxes only"
         )
     x, y, z = bounds
     return SliceBox((x[0], x[1]), (y[0], y[1]), (z[0], z[1]))
