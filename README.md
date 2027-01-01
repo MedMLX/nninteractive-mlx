@@ -28,6 +28,9 @@ Segment any object in a 3D CT, MRI, PET or microscopy volume from clicks, boxes,
 | :--- | ---: | ---: | :--- |
 | `nninteractive` | 409 MB | 3.93 GB | 512×512×99 abdominal CT, one click on the liver with 2.25× AutoZoom and refinement |
 
+These figures are for the unreleased development version. MedMLX declares 6.17 GB for
+the published 0.2.0 package.
+
 The MedMLX memory estimate adds 19 bytes per voxel for the normalized image, prompt
 channels and mask in host memory.
 
@@ -43,9 +46,10 @@ uv pip install "nninteractive-mlx>=0.2.0"
 ```
 
 The published 0.2.0 package uses nnInteractive v1.0 weights and defaults to
-`source-fp32`. The examples below describe the development version, which uses
-v2.0 weights and defaults to `fast-fp16`. To try it from this checkout, run
-`uv pip install -e .` in the active environment. Keep the two checkpoints separate.
+`source-fp32`. The rest of this page describes the unreleased development version,
+which uses v2.0 weights and defaults to `fast-fp16`. To try it from a checkout of the
+`dev` branch, run `uv pip install -e .` in the active environment. Keep the two
+checkpoints separate.
 
 ## Run
 
@@ -160,7 +164,7 @@ medmlx doctor nninteractive
 medmlx describe nninteractive
 ```
 
-The tool uses the published model. Replace the example point with a voxel inside your target in the stored array. Inspect `outputs/cli-click/mask.nii.gz` on that slice.
+This install runs the published 0.2.0 package with v1.0 weights. Replace the example point with a voxel inside your target in the stored array. Inspect `outputs/cli-click/mask.nii.gz` on that slice.
 
 ```sh
 medmlx run nninteractive image_path=ct.nii.gz \
@@ -169,4 +173,4 @@ medmlx run nninteractive image_path=ct.nii.gz \
 
 ## License
 
-[Apache-2.0](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/LICENSE). See [third-party notices](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/THIRD_PARTY_NOTICES.md). The nnInteractive v2.0 weights by the DKFZ Division of Medical Image Computing are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and limited to non-commercial use.
+[Apache-2.0](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/LICENSE). See [third-party notices](https://github.com/MedMLX/nninteractive-mlx/blob/v0.2.0/THIRD_PARTY_NOTICES.md). The nnInteractive v1.0 and v2.0 weights by the DKFZ Division of Medical Image Computing are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and limited to non-commercial use.
